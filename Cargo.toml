@@ -5,7 +5,7 @@ members = ["crates/core", "app"]
 [workspace.package]
 version = "0.0.7"
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 
 [profile.dev]
 # Unoptimized egui/taffy spends most of the frame in layout and tessellation;

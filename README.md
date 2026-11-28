@@ -13,7 +13,7 @@ Built in Rust with egui.
 [![Release](https://img.shields.io/github/v/release/2sulraw/MoonHunt-DownloadManager?style=flat-square&color=4FC3F7)](https://github.com/2sulraw/MoonHunt-DownloadManager/releases)
 [![Downloads](https://img.shields.io/github/downloads/2sulraw/MoonHunt-DownloadManager/total?style=flat-square&color=4FC3F7)](https://github.com/2sulraw/MoonHunt-DownloadManager/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-4FC3F7?style=flat-square)](https://github.com/2sulraw/MoonHunt-DownloadManager/releases)
-[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](Cargo.toml)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
 </div>
 
@@ -255,7 +255,11 @@ flowchart LR
 
 ## License
 
-MIT. See [`Cargo.toml`](Cargo.toml).
+GNU General Public License v3.0 only (GPL-3.0-only). See [`LICENSE`](LICENSE).
+
+You are free to use, modify and redistribute MoonHunt, but any distributed
+derivative must also be released under the GPL-3.0 — it cannot be taken
+closed-source or proprietary.
 
 The original Tauri/Vue app was GPL-3.0.
 It is still available in the archive.
