@@ -19,11 +19,7 @@ Built in Rust with egui.
 
 ---
 
-**Jump to:** [Screenshot](#screenshot) - [Features](#features) - [Install](#install) - [Extension](#browser-extension) - [Development](#development) - [Architecture](#architecture)
-
----
-
-## Screenshot
+**Jump to:** [Features](#features) - [Install](#install) - [Extension](#browser-extension) - [Development](#development) - [Architecture](#architecture)
 
 ![MoonHunt downloads view](docs/downloads.png)
 
