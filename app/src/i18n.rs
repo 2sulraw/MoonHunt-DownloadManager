@@ -123,9 +123,10 @@ mod tests {
     fn message_details_take_the_rtl_side() {
         // Toasts carry `<key>: <io error>`; the head must be translated and the
         // pair kept as one sentence, or Persian users see the English key.
-        // Display order puts the sentence's end (the detail) first.
+        // Display order puts the sentence's end (the detail) first, with `:`
+        // between the Persian head and the detail.
         let out = super::show_detail("fa", "Failed to pause: boom");
-        assert_eq!(out, "boom بود: ناموفق توقف");
+        assert_eq!(out, "boom :بود ناموفق توقف");
         // A payload with no key head is passed through untouched.
         assert_eq!(super::show_detail("en", "Download cancelled"), "Download cancelled");
     }

@@ -151,7 +151,7 @@ const SM_PAD: f32 = 14.0;
 
 /// Allocate a full-width flow row and return it inset by `pad`, measured
 /// against the *card* width rather than the available width — the body
-/// ScrollArea's solid 4px bar shrinks the content rect, and the visual
+/// ScrollArea's 4px gutter shrinks the content rect, and the visual
 /// padding must not follow it inward.
 fn row_pad(ui: &mut Ui, h: f32, card_w: f32, pad: f32) -> egui::Rect {
     let w = ui.available_width();
@@ -162,15 +162,6 @@ fn row_pad(ui: &mut Ui, h: f32, card_w: f32, pad: f32) -> egui::Rect {
 /// Body row of the new-download dialog (16px padding).
 fn nd_row(ui: &mut Ui, h: f32) -> egui::Rect {
     row_pad(ui, h, ND_W, ND_PAD)
-}
-
-/// Solid 4px scroll bar for the dialog's scroll areas (non-floating, so the
-/// bar allocates space and shrinks the content rect — `row_pad` compensates
-/// by measuring against the card width).
-fn nd_scroll_style(ui: &mut Ui) {
-    let s = &mut ui.spacing_mut().scroll;
-    s.bar_width = 4.0;
-    s.floating = false;
 }
 
 /// Source tab of the dialog (the old `addDialogTab`).
@@ -300,7 +291,7 @@ fn nd_input_at(
     // Derived scope id: sharing the TextEdit's own id made the focus
     // dead-man's switch drop it at end_pass.
     ui.scope_builder(
-        egui::UiBuilder::new().max_rect(text_rect).id(id.with("nd-field")),
+        egui::UiBuilder::new().max_rect(text_rect).scope_id(id.with("nd-field")),
         |ui| {
         let resp = ui.add(
             egui::TextEdit::singleline(value)
@@ -390,10 +381,10 @@ pub(crate) fn nd_button(
     primary: bool,
     enabled: bool,
 ) -> bool {
-    let rr = ui.interact(rect, egui::Id::new(id_name).with("btn"), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(id_name).with("btn"), Sense::click());
     let painter = ui.painter();
     let t = ui.ctx().animate_value_with_time(
-        egui::Id::new(id_name).with("t"),
+        egui::Id::unique(id_name).with("t"),
         if rr.hovered() && enabled { 1.0 } else { 0.0 },
         0.08,
     );
@@ -498,9 +489,9 @@ fn text_w(ui: &Ui, label: &str, size: f32) -> f32 {
 /// 42×24 MoonKit switch at an absolute rect (`.sp-toggle`/`.pf-toggle`/
 ///`.cp-toggle` share one metric; `mk::switch` only lays out in flow).
 fn nd_switch(ui: &mut Ui, p: &Palette, rect: egui::Rect, on: bool, id: &str) -> bool {
-    let rr = ui.interact(rect, egui::Id::new(id), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(id), Sense::click());
     let t = ui.ctx().animate_value_with_time(
-        egui::Id::new(id).with("t"),
+        egui::Id::unique(id).with("t"),
         if on { 1.0 } else { 0.0 },
         0.12,
     );
@@ -530,7 +521,7 @@ fn nd_link_button(
     label: &str,
     id: &str,
 ) -> bool {
-    let rr = ui.interact(rect, egui::Id::new(id), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(id), Sense::click());
     if rr.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), p.accent.gamma_multiply(0.10));
@@ -566,13 +557,13 @@ fn nd_seg(
 ) -> Option<usize> {
     let n = options.len().max(1);
     let sel = sel.min(n - 1);
-    let rr = ui.interact(rect, egui::Id::new(id), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(id), Sense::click());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(8), p.hover_veil.gamma_multiply(0.5));
     let inner = rect.shrink2(vec2(3.0, 3.0));
     let cell = inner.width() / n as f32;
     let t = ui.ctx().animate_value_with_time(
-        egui::Id::new(id).with("t"),
+        egui::Id::unique(id).with("t"),
         sel as f32,
         0.12,
     );
@@ -770,7 +761,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     // Dim overlay + click-outside close (ported `useOverlayClose`).
     {
         let open = &mut state.show_new_download;
-        egui::Area::new(egui::Id::new("nd-overlay"))
+        egui::Area::new(egui::Id::unique("nd-overlay"))
             .order(egui::Order::Middle)
             .anchor(Align2::LEFT_TOP, [0.0, 0.0])
             .show(ctx, |ui| {
@@ -782,7 +773,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
             });
     }
 
-    egui::Area::new(egui::Id::new("nd-modal"))
+    egui::Area::new(egui::Id::unique("nd-modal"))
         .order(egui::Order::Foreground)
         // Dead-center of the window: the old `.nd-overlay` is
         // `position:fixed; inset:0` + flex centering in the full
@@ -855,7 +846,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                     nd_proxy_badge(ui, &p, h_rect, close.min.x - 8.0, &badge, &state.settings.language);
                     let crr = ui.interact(
                         close,
-                        egui::Id::new("nd-close"),
+                        egui::Id::unique("nd-close"),
                         Sense::click(),
                     );
                     if crr.hovered() {
@@ -890,7 +881,6 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
 
                     // ── Body (`.nd-body`: scrolls, 12/16/8 padding) ──
                     let body_max = (screen.height() - ND_HEADER - ND_FOOTER - 56.0).max(200.0);
-                    nd_scroll_style(ui);
                     egui::ScrollArea::vertical()
                         .id_salt("nd-body")
                         // Height shrinks to the content (the old dialog grows
@@ -911,7 +901,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 ui.allocate_exact_size(vec2(ND_W, 40.0), Sense::hover());
                             let tr = tr.shrink2(vec2(16.0, 0.0));
                             let tresp =
-                                ui.interact(tr, egui::Id::new("nd-tab-strip"), Sense::click());
+                                ui.interact(tr, egui::Id::unique("nd-tab-strip"), Sense::click());
                             ui.painter().rect_filled(
                                 tr,
                                 CornerRadius::same(10),
@@ -919,7 +909,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                             );
                             let half = vec2((tr.width() - 8.0) / 2.0, 32.0);
                             let t = ui.ctx().animate_value_with_time(
-                                egui::Id::new("nd-tabs"),
+                                egui::Id::unique("nd-tabs"),
                                 if state.nd_torrent_tab { 1.0 } else { 0.0 },
                                 0.12,
                             );
@@ -989,7 +979,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                     nd_input(
                                         ui,
                                         &p,
-                                        egui::Id::new("nd-url"),
+                                        egui::Id::unique("nd-url"),
                                         &mut state.add_url,
                                         url_ph,
                                         Some("close"),
@@ -1096,7 +1086,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                     let dz = nd_row(ui, 100.0);
                                     let dz_rr = ui.interact(
                                         dz,
-                                        egui::Id::new("nd-dropzone"),
+                                        egui::Id::unique("nd-dropzone"),
                                         Sense::click(),
                                     );
                                     let (dz_border, dz_bg) = if dz_rr.hovered() {
@@ -1236,7 +1226,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                         );
                                         let rm_rr = ui.interact(
                                             remove,
-                                            egui::Id::new(("nd-torrent-rm", i)),
+                                            egui::Id::unique(("nd-torrent-rm", i)),
                                             Sense::click(),
                                         );
                                         if rm_rr.hovered() {
@@ -1352,7 +1342,6 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                             ui.scope_builder(
                                                 egui::UiBuilder::new().max_rect(vp),
                                                 |ui| {
-                                                    nd_scroll_style(ui);
                                                     egui::ScrollArea::vertical()
                                                         .id_salt(("nd-tf", i))
                                                         .auto_shrink([false, false])
@@ -1488,7 +1477,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                     nd_input(
                                         ui,
                                         &p,
-                                        egui::Id::new("nd-magnet"),
+                                        egui::Id::unique("nd-magnet"),
                                         &mut state.nd_magnet,
                                         "magnet:?xt=urn:btih:...",
                                         Some("close"),
@@ -1552,7 +1541,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 );
                                 let on = state.nd_allow_duplicate;
                                 let t = ui.ctx().animate_value_with_time(
-                                    egui::Id::new("nd-dupe").with("t"),
+                                    egui::Id::unique("nd-dupe").with("t"),
                                     if on { 1.0 } else { 0.0 },
                                     0.12,
                                 );
@@ -1585,7 +1574,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 );
                                 let dupe_rr = ui.interact(
                                     tr,
-                                    egui::Id::new("nd-dupe"),
+                                    egui::Id::unique("nd-dupe"),
                                     Sense::click(),
                                 );
                                 if dupe_rr.clicked() {
@@ -1599,7 +1588,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 );
                                 let show_rr = ui.interact(
                                     br,
-                                    egui::Id::new("nd-dupe-show"),
+                                    egui::Id::unique("nd-dupe-show"),
                                     Sense::click(),
                                 );
                                 ui.painter().rect_filled(
@@ -1658,7 +1647,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                             nd_input(
                                 ui,
                                 &p,
-                                egui::Id::new("nd-filename"),
+                                egui::Id::unique("nd-filename"),
                                 &mut state.nd_filename,
                                 auto_ph,
                                 Some("close"),
@@ -1672,7 +1661,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                             nd_input(
                                 ui,
                                 &p,
-                                egui::Id::new("nd-path"),
+                                egui::Id::unique("nd-path"),
                                 &mut state.nd_path,
                                 folder_ph,
                                 Some("folder_open"),
@@ -1958,7 +1947,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 vec2(30.0, 30.0),
                             );
                             let det_rr =
-                                ui.interact(detect, egui::Id::new("nd-px-detect"), Sense::click());
+                                ui.interact(detect, egui::Id::unique("nd-px-detect"), Sense::click());
                             let detecting = state.nd_proxy_detecting;
                             if det_rr.hovered() && !detecting {
                                 ui.painter().rect_filled(
@@ -2053,7 +2042,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 let r = cell(0, 0);
                                 label_at(ui, r, state.t("Host"), None);
                                 nd_input_at(
-                                    ui, &p, egui::Id::new("pf-host"),
+                                    ui, &p, egui::Id::unique("pf-host"),
                                     egui::Rect::from_min_size(r.min, r.size()),
                                     &mut state.nd_proxy_host,
                                     ph_host, None, false, false,
@@ -2061,7 +2050,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 let r = cell(1, 0);
                                 label_at(ui, r, state.t("Port"), None);
                                 nd_input_at(
-                                    ui, &p, egui::Id::new("pf-port"),
+                                    ui, &p, egui::Id::unique("pf-port"),
                                     egui::Rect::from_min_size(r.min, r.size()),
                                     &mut state.nd_proxy_port,
                                     "1080", None, false, false,
@@ -2069,7 +2058,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 let r = cell(0, 1);
                                 label_at(ui, r, state.t("Username"), Some(state.t("(optional)")));
                                 nd_input_at(
-                                    ui, &p, egui::Id::new("pf-user"),
+                                    ui, &p, egui::Id::unique("pf-user"),
                                     egui::Rect::from_min_size(r.min, r.size()),
                                     &mut state.nd_proxy_user,
                                     ph_none, None, false, false,
@@ -2077,7 +2066,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 let r = cell(1, 1);
                                 label_at(ui, r, state.t("Password"), Some(state.t("(optional)")));
                                 nd_input_at(
-                                    ui, &p, egui::Id::new("pf-pass"),
+                                    ui, &p, egui::Id::unique("pf-pass"),
                                     egui::Rect::from_min_size(r.min, r.size()),
                                     &mut state.nd_proxy_pass,
                                     ph_none, None, true, false,
@@ -2352,7 +2341,7 @@ fn nd_proxy_badge(
         color,
     );
     // `title` tooltip (parity with the Vue badge's title attribute).
-    let rr = ui.interact(r, egui::Id::new("nd-proxy-badge"), Sense::hover());
+    let rr = ui.interact(r, egui::Id::unique("nd-proxy-badge"), Sense::hover());
     let title = if b.direct {
         "No proxy on aria2 — direct connection".to_owned()
     } else if b.busy {
@@ -2435,7 +2424,7 @@ fn nd_proxy_check_tick(state: &mut UiState, cctx: &Ctx, url: &str) {
 
 /// 14×14 checkbox (`.nd-torrent-select-all` / `.nd-torrent-file-row` input).
 fn nd_checkbox(ui: &mut Ui, p: &Palette, rect: Rect, on: bool, id: &str) -> bool {
-    let rr = ui.interact(rect, egui::Id::new(id), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(id), Sense::click());
     let fill = if on {
         p.accent
     } else {
@@ -2506,7 +2495,7 @@ fn nd_step_btn(
     icon: &str,
     disabled: bool,
 ) -> bool {
-    let rr = ui.interact(r, egui::Id::new(id), Sense::click());
+    let rr = ui.interact(r, egui::Id::unique(id), Sense::click());
     if rr.hovered() && !disabled {
         ui.painter().rect_filled(r, CornerRadius::same(0), p.hover_veil);
     }
@@ -2587,7 +2576,7 @@ fn nd_dropdown(
 ) -> Option<String> {
     let is_open = dd_open.as_deref() == Some(id);
     // Trigger.
-    let rr = ui.interact(rect, egui::Id::new(id).with("trg"), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(id).with("trg"), Sense::click());
     ui.painter().rect_filled(
         rect,
         CornerRadius::same(10),
@@ -2632,7 +2621,7 @@ fn nd_dropdown(
     if is_open {
         let mut picked: Option<String> = None;
         let mut pop_rect = Rect::NOTHING;
-        egui::Area::new(egui::Id::new(id).with("pop"))
+        egui::Area::new(egui::Id::unique(id).with("pop"))
             .order(egui::Order::Foreground)
             .fixed_pos([rect.min.x, rect.max.y + 4.0])
             .show(ui.ctx(), |ui| {
@@ -2644,7 +2633,6 @@ fn nd_dropdown(
                     .inner_margin(Margin::same(4))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                        nd_scroll_style(ui);
                         egui::ScrollArea::vertical()
                             .id_salt(("dd", id))
                             .auto_shrink([false, true])
@@ -2657,7 +2645,7 @@ fn nd_dropdown(
                                     );
                                     let item_rr = ui.interact(
                                         r,
-                                        egui::Id::new(id).with(("opt", i)),
+                                        egui::Id::unique(id).with(("opt", i)),
                                         Sense::click(),
                                     );
                                     let active = value == current;
@@ -2865,7 +2853,26 @@ fn nd_submit_url(state: &mut UiState, cctx: &Ctx) {
         state.add_url.clone()
     };
     let final_name = if use_dup {
-        with_duplicate_suffix(&resolved, 1)
+        // Find the first free `name (n).ext` in the destination folder.
+        // Hard-coding `(1)` made every duplicate reuse `name (1).ext`, so a
+        // third copy could never get `name (2).ext`.
+        let mut n = 1usize;
+        loop {
+            let cand = with_duplicate_suffix(&resolved, n);
+            let exists = resolve_category_dir(
+                state.nd_cat_enabled,
+                state.nd_cat_mode,
+                &state.nd_cat_selected,
+                &cand,
+                &base,
+            )
+            .map(|dir| std::path::Path::new(&dir).join(&cand).exists())
+            .unwrap_or(false);
+            if !exists || n >= 9999 {
+                break cand;
+            }
+            n += 1;
+        }
     } else {
         resolved
     };
@@ -3025,7 +3032,7 @@ fn nd_schedule_modal(state: &mut UiState, ctx: &egui::Context) {
     let mut confirm = false;
 
     // Overlay: rgba(0,0,0,0.55), click outside closes.
-    egui::Area::new(egui::Id::new("sm-overlay"))
+    egui::Area::new(egui::Id::unique("sm-overlay"))
         .order(egui::Order::Middle)
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -3054,7 +3061,7 @@ fn nd_schedule_modal(state: &mut UiState, ctx: &egui::Context) {
     };
     let valid = matches!(epoch, Some(ms) if ms > now_ms);
 
-    egui::Area::new(egui::Id::new("sm-panel"))
+    egui::Area::new(egui::Id::unique("sm-panel"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -3087,7 +3094,7 @@ fn nd_schedule_modal(state: &mut UiState, ctx: &egui::Context) {
                         pos2(h.max.x - 14.0 - 11.0, h.center().y),
                         vec2(22.0, 22.0),
                     );
-                    let crr = ui.interact(close, egui::Id::new("sm-close"), Sense::click());
+                    let crr = ui.interact(close, egui::Id::unique("sm-close"), Sense::click());
                     if crr.hovered() {
                         ui.painter()
                             .rect_filled(close, CornerRadius::same(5), p.hover_veil);
@@ -3135,7 +3142,7 @@ fn nd_schedule_modal(state: &mut UiState, ctx: &egui::Context) {
                     nd_input_at(
                         ui,
                         &p,
-                        egui::Id::new("sm-date"),
+                        egui::Id::unique("sm-date"),
                         Rect::from_min_size(r.min, vec2(half, 32.0)),
                         &mut state.nd_sched_date,
                         "YYYY-MM-DD",
@@ -3146,7 +3153,7 @@ fn nd_schedule_modal(state: &mut UiState, ctx: &egui::Context) {
                     nd_input_at(
                         ui,
                         &p,
-                        egui::Id::new("sm-time"),
+                        egui::Id::unique("sm-time"),
                         Rect::from_min_size(pos2(r.min.x + half + 8.0, r.min.y), vec2(half, 32.0)),
                         &mut state.nd_sched_time,
                         "HH:MM",
@@ -3339,7 +3346,7 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     let mut want_delete: Option<usize> = None;
 
     // Overlay: rgba(0,0,0,0.55), click outside closes.
-    egui::Area::new(egui::Id::new("cm-overlay"))
+    egui::Area::new(egui::Id::unique("cm-overlay"))
         .order(egui::Order::Middle)
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -3350,7 +3357,7 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
             }
         });
 
-    egui::Area::new(egui::Id::new("cm-panel"))
+    egui::Area::new(egui::Id::unique("cm-panel"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -3383,7 +3390,7 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                         pos2(h.max.x - 14.0 - 12.0, h.center().y),
                         vec2(24.0, 24.0),
                     );
-                    let xrr = ui.interact(x, egui::Id::new("cm-close"), Sense::click());
+                    let xrr = ui.interact(x, egui::Id::unique("cm-close"), Sense::click());
                     if xrr.hovered() {
                         ui.painter()
                             .rect_filled(x, CornerRadius::same(5), p.hover_veil);
@@ -3425,7 +3432,7 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                         nd_input_at(
                             ui,
                             &p,
-                            egui::Id::new("cm-new"),
+                            egui::Id::unique("cm-new"),
                             in_r,
                             &mut state.nd_catmgr_new,
                             cm_new_ph,
@@ -3434,7 +3441,7 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                             state.nd_catmgr_edit.is_none(),
                         );
                         let add_ok = !state.nd_catmgr_new.trim().is_empty();
-                        let add_rr = ui.interact(btn_r, egui::Id::new("cm-add"), Sense::click());
+                        let add_rr = ui.interact(btn_r, egui::Id::unique("cm-add"), Sense::click());
                         let add_fill = if add_ok {
                             p.accent
                         } else {
@@ -3493,7 +3500,6 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 p.text_dim,
                             );
                         } else {
-                            nd_scroll_style(ui);
                             egui::ScrollArea::vertical()
                                 .id_salt("cm-list")
                                 .auto_shrink([false, true])
@@ -3547,7 +3553,7 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                             nd_input_at(
                                                 ui,
                                                 &p,
-                                                egui::Id::new("cm-rename"),
+                                                egui::Id::unique("cm-rename"),
                                                 in_r,
                                                 &mut state.nd_catmgr_edit_value,
                                                 "",
@@ -3557,7 +3563,7 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                             );
                                             let sv = ui.interact(
                                                 save_r,
-                                                egui::Id::new("cm-rename-save"),
+                                                egui::Id::unique("cm-rename-save"),
                                                 Sense::click(),
                                             );
                                             if sv.hovered() {
@@ -3580,7 +3586,7 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                             sv.on_hover_text(state.t("Save rename"));
                                             let cv = ui.interact(
                                                 cancel_r,
-                                                egui::Id::new("cm-rename-cancel"),
+                                                egui::Id::unique("cm-rename-cancel"),
                                                 Sense::click(),
                                             );
                                             if cv.hovered() {
@@ -3639,7 +3645,7 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                             // Select.
                                             let srr = ui.interact(
                                                 sel_r,
-                                                egui::Id::new(("cm-select", i)),
+                                                egui::Id::unique(("cm-select", i)),
                                                 Sense::click(),
                                             );
                                             ui.painter().rect_filled(
@@ -3663,7 +3669,7 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                             // Rename.
                                             let err = ui.interact(
                                                 edit_r,
-                                                egui::Id::new(("cm-rename", i)),
+                                                egui::Id::unique(("cm-rename", i)),
                                                 Sense::click(),
                                             );
                                             if err.hovered() {
@@ -3686,7 +3692,7 @@ fn nd_category_manager(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                             // Delete.
                                             let drr = ui.interact(
                                                 del_r,
-                                                egui::Id::new(("cm-delete", i)),
+                                                egui::Id::unique(("cm-delete", i)),
                                                 Sense::click(),
                                             );
                                             if drr.hovered() {
@@ -3855,7 +3861,7 @@ fn dm_ellipsize(ui: &Ui, s: &str, font: &FontId, max_w: f32) -> String {
 /// `.dm-icon-btn` — 34×34 (28×28 `.sm`) transparent button: `text-dim`
 /// glyph that flips to `text` over a `hover-bg` veil.
 fn dm_icon_btn(ui: &mut Ui, p: &Palette, rect: Rect, icon: &str, id: &str) -> bool {
-    let rr = ui.interact(rect, egui::Id::new(id), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(id), Sense::click());
     if rr.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(8), p.hover_veil);
@@ -4591,7 +4597,7 @@ fn dm_input(
     let line_h = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
     let text_y = rect.min.y + ((rect.height() - line_h) * 0.5).max(0.0);
     let text_rect = Rect::from_min_size(pos2(rect.min.x, text_y), vec2(rect.width(), line_h));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect).id(id), |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect).scope_id(id), |ui| {
         ui.add(
             egui::TextEdit::singleline(value)
                 .desired_width(text_rect.width())
@@ -4978,7 +4984,7 @@ fn dm_apply_proxy(state: &mut UiState, cctx: &Ctx, silent: bool) {
 /// glyph, 6px gap, 10r and the `0 2px 8px rgba(accent,.2)` drop shadow
 /// (egui shapes have no blur, so it is a solid rect 2px lower).
 fn dm_btn(ui: &mut Ui, p: &Palette, rect: Rect, label: &str, icon: &str, id: &str) -> bool {
-    let rr = ui.interact(rect, egui::Id::new(id), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(id), Sense::click());
     let painter = ui.painter();
     // `.dm-btn:hover { transform: translateY(-1px) }`.
     let lift = if rr.hovered() { -1.0 } else { 0.0 };
@@ -5024,7 +5030,7 @@ fn details_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     // `.details-overlay` — dim + click-outside close (`useOverlayClose`).
     {
         let open = &mut state.dm_open;
-        egui::Area::new(egui::Id::new("dm-overlay"))
+        egui::Area::new(egui::Id::unique("dm-overlay"))
             .order(egui::Order::Middle)
             .anchor(Align2::LEFT_TOP, [0.0, 0.0])
             .show(ctx, |ui| {
@@ -5048,7 +5054,7 @@ fn details_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
         return;
     }
 
-    egui::Area::new(egui::Id::new("dm-modal"))
+    egui::Area::new(egui::Id::unique("dm-modal"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -5103,7 +5109,7 @@ fn details_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                         ..Default::default()
                     };
 
-                    egui_taffy::tui(ui, egui::Id::new("dm-shell"))
+                    egui_taffy::tui(ui, egui::Id::unique("dm-shell"))
                         .with_available_space(taffy::Size {
                             width: taffy::AvailableSpace::Definite(w),
                             height: taffy::AvailableSpace::Definite(max_h),
@@ -5300,7 +5306,7 @@ fn dm_tabs(ui: &mut Ui, state: &mut UiState, cctx: &Ctx, w: f32) {
             vec2(tw, content_h),
         );
         let active = state.dm_tab == i;
-        let rr = ui.interact(rect, egui::Id::new("dm-tab").with(i), Sense::click());
+        let rr = ui.interact(rect, egui::Id::unique("dm-tab").with(i), Sense::click());
         if rr.hovered() && !active {
             // `.dm-tab:hover { background: rgba(accent,0.04) }`.
             painter.rect_filled(rect, CornerRadius::same(0), mk::blend(p.bg_card, p.accent, 0.04));
@@ -5402,8 +5408,6 @@ fn dm_footer(ui: &mut Ui, state: &mut UiState, p: &Palette, w: f32) {
 fn dm_panel(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cctx: &Ctx, w: f32) {
     ui.set_width(w);
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    // Solid 4px bars for the nested lists (file table, log list).
-    nd_scroll_style(ui);
     dm_body_row(ui, 16.0);
     let cw = w - 2.0 * DM_PAD_X;
     match state.dm_tab {
@@ -5946,7 +5950,7 @@ fn dm_log(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cw: f32) {
             pos2(r.min.x + 14.0, r.min.y + 12.0 + text_h + 10.0),
             vec2(btn_w, btn_h),
         );
-        let br = ui.interact(btn, egui::Id::new("dm-copy-error"), Sense::click());
+        let br = ui.interact(btn, egui::Id::unique("dm-copy-error"), Sense::click());
         let fill = if br.hovered() {
             mk::blend(p.bg_card, p.status_error, 0.18)
         } else {
@@ -6154,7 +6158,7 @@ fn dm_proxy_field(ui: &mut Ui, p: &Palette, state: &mut UiState, cctx: &Ctx) {
     );
     let toggle = Rect::from_min_size(pos2(inner_r - 42.0, cy - 12.0), vec2(42.0, 24.0));
     let detect = Rect::from_min_size(pos2(toggle.min.x - 8.0 - 30.0, cy - 15.0), vec2(30.0, 30.0));
-    let dr = ui.interact(detect, egui::Id::new("dm-px-detect"), Sense::click());
+    let dr = ui.interact(detect, egui::Id::unique("dm-px-detect"), Sense::click());
     let detect_hot = dr.hovered() && !detecting;
     if detect_hot {
         // `.pf-detect-btn:hover` — veil + `--border` outline.
@@ -6214,7 +6218,7 @@ fn dm_proxy_field(ui: &mut Ui, p: &Palette, state: &mut UiState, cctx: &Ctx) {
         dm_field(
             ui,
             p,
-            egui::Id::new("dm-pf-host"),
+            egui::Id::unique("dm-pf-host"),
             pos2(inner_l, y),
             col_w,
             c_host,
@@ -6226,7 +6230,7 @@ fn dm_proxy_field(ui: &mut Ui, p: &Palette, state: &mut UiState, cctx: &Ctx) {
         dm_field(
             ui,
             p,
-            egui::Id::new("dm-pf-port"),
+            egui::Id::unique("dm-pf-port"),
             pos2(inner_l + col_w + 8.0, y),
             col_w,
             c_port,
@@ -6239,7 +6243,7 @@ fn dm_proxy_field(ui: &mut Ui, p: &Palette, state: &mut UiState, cctx: &Ctx) {
         dm_field(
             ui,
             p,
-            egui::Id::new("dm-pf-user"),
+            egui::Id::unique("dm-pf-user"),
             pos2(inner_l, y),
             col_w,
             c_user,
@@ -6251,7 +6255,7 @@ fn dm_proxy_field(ui: &mut Ui, p: &Palette, state: &mut UiState, cctx: &Ctx) {
         dm_field(
             ui,
             p,
-            egui::Id::new("dm-pf-pass"),
+            egui::Id::unique("dm-pf-pass"),
             pos2(inner_l + col_w + 8.0, y),
             col_w,
             c_pass,
@@ -6316,7 +6320,7 @@ fn dm_proxy_field(ui: &mut Ui, p: &Palette, state: &mut UiState, cctx: &Ctx) {
             ui.painter()
                 .rect_filled(btn, CornerRadius::same(8), p.bg_card.gamma_multiply(0.5));
         }
-        let rr = ui.interact(btn, egui::Id::new("dm-proxy-save"), Sense::click());
+        let rr = ui.interact(btn, egui::Id::unique("dm-proxy-save"), Sense::click());
         if rr.clicked() && !applying {
             dm_apply_proxy(state, cctx, false);
         }
@@ -6383,7 +6387,7 @@ fn download_limit_alert(state: &mut UiState, ctx: &egui::Context) {
     // land on the overlay — exactly egui's `clicked()` semantics, so dragging
     // a click out of / into the card never dismisses. Releasing out there
     // resolves `{reset:false}` = `handleKeepPaused`.
-    egui::Area::new(egui::Id::new("dla-overlay"))
+    egui::Area::new(egui::Id::unique("dla-overlay"))
         .order(egui::Order::Foreground)
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -6401,7 +6405,7 @@ fn download_limit_alert(state: &mut UiState, ctx: &egui::Context) {
     // `.dla-modal`: 420px max / 90% wide, 32px padding, dead-centered. Built
     // after the overlay so it stacks above it (egui orders same-`Order` areas
     // back to front by creation).
-    egui::Area::new(egui::Id::new("dla-modal"))
+    egui::Area::new(egui::Id::unique("dla-modal"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -6709,7 +6713,7 @@ fn dla_btn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, primary: bool) -> 
     let tw = dm_text_w(ui, label, &font);
     let (mut rect, resp) = ui.allocate_exact_size(vec2(64.0 + tw, 38.0), Sense::click());
     let t = ui.ctx().animate_value_with_time(
-        egui::Id::new("dla-btn").with(label),
+        egui::Id::unique("dla-btn").with(label),
         if resp.hovered() { 1.0 } else { 0.0 },
         0.2,
     );

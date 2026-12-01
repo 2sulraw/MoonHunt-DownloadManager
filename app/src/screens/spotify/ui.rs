@@ -97,7 +97,7 @@ fn card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32) {
 fn url_row(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
     let p = mk::pal();
     let (field, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-    let fid = egui::Id::new("sp-link");
+    let fid = egui::Id::unique("sp-link");
     let focused = ui.ctx().memory(|m| m.has_focus(fid));
     ui.painter()
         .rect_filled(field, CornerRadius::same(8), p.bg_card_inset);
@@ -130,7 +130,7 @@ fn url_row(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
         );
         ui.painter()
             .text(clr.center(), Align2::CENTER_CENTER, "×", prop(14.0), p.text_dim);
-        if ui.interact(clr, egui::Id::new("sp-link-clear"), Sense::click()).clicked() {
+        if ui.interact(clr, egui::Id::unique("sp-link-clear"), Sense::click()).clicked() {
             state.spotify.url.clear();
         }
     }
@@ -180,7 +180,7 @@ fn action_row(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
             if on { p.accent_strong } else { p.text_dim },
         );
         if ui
-            .interact(cell, egui::Id::new("sp-fmt").with(opt), Sense::click())
+            .interact(cell, egui::Id::unique("sp-fmt").with(opt), Sense::click())
             .clicked()
         {
             state.spotify.audio_format = (*opt).to_string();
@@ -388,7 +388,7 @@ fn search_mode_row(state: &mut UiState, ui: &mut Ui) {
             if on { p.accent_strong } else { p.text_dim },
         );
         if ui
-            .interact(cell, egui::Id::new("sp-mode").with(*key), Sense::click())
+            .interact(cell, egui::Id::unique("sp-mode").with(*key), Sense::click())
             .clicked()
         {
             state.spotify.set_search_mode(key);
@@ -531,11 +531,11 @@ fn manual_block(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(box_rect.shrink(8.0))
-            .id(egui::Id::new("sp-manual-scope")),
+            .scope_id(egui::Id::unique("sp-manual-scope")),
         |ui| {
             ui.add(
                 egui::TextEdit::multiline(&mut state.spotify.manual)
-                    .id(egui::Id::new("sp-manual"))
+                    .id(egui::Id::unique("sp-manual"))
                     .desired_width(f32::INFINITY)
                     .desired_rows(4)
                     .font(prop(12.0))
@@ -596,7 +596,7 @@ fn logs_block(state: &mut UiState, ui: &mut Ui) {
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(box_rect.shrink(8.0))
-            .id(egui::Id::new("sp-logs-scope")),
+            .scope_id(egui::Id::unique("sp-logs-scope")),
         |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("sp-logs-scroll")
@@ -917,7 +917,7 @@ fn button(ui: &mut Ui, salt: &str, rect: Rect, label: &str, primary: bool, enabl
     );
     ui.painter()
         .text(rect.center(), Align2::CENTER_CENTER, label, semi(12.0), color);
-    ui.interact(rect, ui.id().with(salt), Sense::click()).clicked() && enabled
+    ui.interact(rect, ui.scope_id().with(salt), Sense::click()).clicked() && enabled
 }
 
 fn note_text(state: &UiState) -> String {

@@ -113,12 +113,12 @@ Pick the package for your system:
 Prebuilt package:
 
 ```bash
-sudo pacman -U moonhunt-0.0.7-1-x86_64.pkg.tar.xz
+sudo pacman -U moonhunt-0.0.8-1-x86_64.pkg.tar.xz
 ```
 
 From source:
 
-1. Download `PKGBUILD`, `moonhunt.install`, and `moonhunt-0.0.7-source.tar.gz` into one folder.
+1. Download `PKGBUILD`, `moonhunt.install`, and `moonhunt-0.0.8-source.tar.gz` into one folder.
 2. Run:
 
 ```bash

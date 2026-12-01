@@ -5,7 +5,6 @@
 //! `addon.js` entry. The frontend dynamic-imports the entry with full
 //! `invoke` access; the backend only validates, stores and exposes data.
 
-use crate::util::cmd_no_window;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::fs;

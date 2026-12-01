@@ -1,4 +1,4 @@
-﻿//! Custom frameless title bar (port of `TitleBar.vue`): drag/move region,
+//! Custom frameless title bar (port of `TitleBar.vue`): drag/move region,
 //! centered search with live preview dropdown, download actions, window
 //! controls — plus the invisible resize strips the native frame provided.
 
@@ -252,7 +252,7 @@ fn page_title(s: Screen) -> &'static str {
 /// drags. Unlike panels, areas do not consume layout — the content area keeps
 /// its full height (fixed the CSS-parity gap between the data rows).
 fn resize_area(ctx: &egui::Context, id: &str, rect: Rect, dir: egui::ResizeDirection) {
-    egui::Area::new(egui::Id::new(id))
+    egui::Area::new(egui::Id::unique(id))
         .fixed_pos(rect.min)
         .constrain_to(rect)
         .interactable(true)
@@ -306,7 +306,7 @@ fn drag_to(ui: &mut egui::Ui, state: &mut UiState, x: f32) {
 /// Centered search field; typing filters the list + populates the preview.
 fn preview_search(ui: &mut egui::Ui, state: &mut UiState, width: f32) {
     let p = mk::pal();
-    let id = egui::Id::new(SEARCH_ID);
+    let id = egui::Id::unique(SEARCH_ID);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
     state.search_rect = Some(rect);
 
@@ -376,7 +376,7 @@ fn preview_search(ui: &mut egui::Ui, state: &mut UiState, width: f32) {
             pos2(rect.max.x - 10.0 - 10.0, rect.center().y),
             vec2(20.0, 20.0),
         );
-        let rr = ui.interact(c, egui::Id::new("tb-search-clear"), Sense::click());
+        let rr = ui.interact(c, egui::Id::unique("tb-search-clear"), Sense::click());
         crate::ui::icons::paint_centered(
             ui.painter(),
             c.center(),
@@ -418,7 +418,7 @@ fn status_color(status: crate::state::Status) -> egui::Color32 {
 fn search_preview(ctx: &egui::Context, state: &mut UiState) {
     let p = mk::pal();
     let Some(rect) = state.search_rect else { return };
-    let id = egui::Id::new(SEARCH_ID);
+    let id = egui::Id::unique(SEARCH_ID);
     let q = state.search.trim().to_lowercase();
     // `showPreview = searchEnabled && searchPreviewEnabled && searchFocused
     // && query.trim()` — the Settings → Search toggle was never consulted.
@@ -466,7 +466,7 @@ fn search_preview(ctx: &egui::Context, state: &mut UiState) {
 
     let name_font = FontId::proportional(12.5);
     let sub_font = FontId::proportional(10.5);
-    egui::Area::new(egui::Id::new("search-preview"))
+    egui::Area::new(egui::Id::unique("search-preview"))
         .order(egui::Order::Foreground)
         // `.search-preview { top: calc(100% + 5px); left: -1px; right: -1px }` —
         // sized to the search field, not to whatever the Area can reach.

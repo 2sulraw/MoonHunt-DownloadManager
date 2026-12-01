@@ -100,7 +100,7 @@ pub(crate) fn text_input(
     let text_y = rect.min.y + ((rect.height() - line_h) * 0.5).max(0.0);
     let text_rect = Rect::from_min_size(pos2(rect.min.x, text_y), vec2(rect.width(), line_h));
     ui.scope_builder(
-        egui::UiBuilder::new().max_rect(text_rect).id(id.with("scope")),
+        egui::UiBuilder::new().max_rect(text_rect).scope_id(id.with("scope")),
         |ui| {
             ui.add(
                 egui::TextEdit::singleline(value)
@@ -124,7 +124,7 @@ pub(crate) fn text_input(
 
 /// `.nd-icon-btn` / `.error-close` style 28×28 close affordance.
 pub(crate) fn close_button(ui: &Ui, p: &Palette, rect: Rect, id: &str, danger_hover: bool) -> bool {
-    let rr = ui.interact(rect, egui::Id::new(id), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(id), Sense::click());
     if rr.hovered() {
         let bg = if danger_hover {
             mk::blend(p.bg_card, Color32::from_rgb(0xef, 0x53, 0x50), 0.10)
@@ -147,7 +147,7 @@ pub(crate) fn close_button(ui: &Ui, p: &Palette, rect: Rect, id: &str, danger_ho
 /// Dim overlay; returns true when the user clicked it.
 fn dim_overlay(ctx: &egui::Context, screen: Rect, id: &str, alpha: u8) -> bool {
     let mut clicked = false;
-    egui::Area::new(egui::Id::new(id))
+    egui::Area::new(egui::Id::unique(id))
         .order(egui::Order::Middle)
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -233,7 +233,7 @@ fn batch_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     let mut want_close = false;
     let mut want_submit = false;
 
-    egui::Area::new(egui::Id::new("batch-modal"))
+    egui::Area::new(egui::Id::unique("batch-modal"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -298,9 +298,7 @@ fn batch_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                     );
 
                     // ── Body ──
-                    // `.batch-textarea` uses the dialog's solid scroll bar.
-                    ui.spacing_mut().scroll.bar_width = 4.0;
-                    ui.spacing_mut().scroll.floating = false;
+                    // `.batch-textarea` uses the dialog's scroll bar.
                     egui::ScrollArea::vertical()
                         .id_salt("batch-body")
                         .auto_shrink([false, true])
@@ -351,13 +349,13 @@ fn batch_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
 
                             // Textarea (min-height 120, padding 10 12).
                             let ta = row_pad(ui, 120.0, w, 16.0);
-                            let ta_id = egui::Id::new("batch-urls");
+                            let ta_id = egui::Id::unique("batch-urls");
                             let focused = ui.ctx().memory(|m| m.has_focus(ta_id));
                             let hovered = ui.rect_contains_pointer(ta);
                             input_shell(ui, &p, ta, focused, hovered, 8);
                             let inner = ta.shrink2(vec2(12.0, 10.0));
                             ui.scope_builder(
-                                egui::UiBuilder::new().max_rect(inner).id(ta_id.with("scope")),
+                                egui::UiBuilder::new().max_rect(inner).scope_id(ta_id.with("scope")),
                                 |ui| {
                                     ui.set_clip_rect(inner);
                                     egui::ScrollArea::vertical()
@@ -589,7 +587,7 @@ fn field_label(ui: &Ui, p: &Palette, at: Pos2, icon: &str, label: &str, tail: Op
 
 /// Input shell + single-line editor for the batch fields.
 fn input_into(ui: &mut Ui, p: &Palette, rect: Rect, id: &str, value: &mut String, hint: &str) {
-    let eid = egui::Id::new(id);
+    let eid = egui::Id::unique(id);
     let focused = ui.ctx().memory(|m| m.has_focus(eid));
     let hovered = ui.rect_contains_pointer(rect);
     input_shell(ui, p, rect, focused, hovered, 8);
@@ -703,7 +701,7 @@ fn error_modal(state: &mut UiState, ctx: &egui::Context) {
 
     let mut want_close = false;
 
-    egui::Area::new(egui::Id::new("err-modal"))
+    egui::Area::new(egui::Id::unique("err-modal"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -739,7 +737,7 @@ fn error_modal(state: &mut UiState, ctx: &egui::Context) {
                     );
                     // `.error-close` is a bare 24px Material glyph (no hover
                     // veil or color shift in the reference CSS).
-                    let crr = ui.interact(close_r, egui::Id::new("err-close"), Sense::click());
+                    let crr = ui.interact(close_r, egui::Id::unique("err-close"), Sense::click());
                     mi::paint_centered(ui.painter(), close_r.center(), "close", 24.0, p.text_dim);
                     if crr.clicked() {
                         want_close = true;
@@ -800,7 +798,7 @@ fn error_modal(state: &mut UiState, ctx: &egui::Context) {
                     );
                     let inner = box_r.shrink2(vec2(16.0, 16.0));
                     ui.scope_builder(
-                        egui::UiBuilder::new().max_rect(inner).id(egui::Id::new("err-msg")),
+                        egui::UiBuilder::new().max_rect(inner).scope_id(egui::Id::unique("err-msg")),
                         |ui| {
                             ui.set_clip_rect(inner);
                             egui::ScrollArea::vertical()
@@ -829,7 +827,7 @@ fn error_modal(state: &mut UiState, ctx: &egui::Context) {
                         pos2(fr2.max.x - pad - bw2, fr2.min.y),
                         vec2(bw2, 37.0),
                     );
-                    let rr = ui.interact(btn, egui::Id::new("err-close-btn"), Sense::click());
+                    let rr = ui.interact(btn, egui::Id::unique("err-close-btn"), Sense::click());
                     ui.painter().rect_filled(
                         btn,
                         CornerRadius::same(8),
@@ -919,7 +917,7 @@ fn hash_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     let algo_font = FontId::new(12.0, tokens::typography::semibold_family());
     let algo_h: f32 = (6.0_f32 + 6.0 + 14.4).max(27.0);
 
-    egui::Area::new(egui::Id::new("hash-modal"))
+    egui::Area::new(egui::Id::unique("hash-modal"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -1000,7 +998,7 @@ fn hash_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                         let b = Rect::from_min_size(pos2(ax, ar.min.y), vec2(bw, algo_h));
                         let rr = ui.interact(
                             b,
-                            egui::Id::new("hash-algo").with(name),
+                            egui::Id::unique("hash-algo").with(name),
                             Sense::click(),
                         );
                         let active = algo == name;
@@ -1065,7 +1063,7 @@ fn hash_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                         pos2(ir.min.x + pad, ir.min.y),
                         vec2(content_w, 38.0),
                     );
-                    let hid = egui::Id::new("hash-expected");
+                    let hid = egui::Id::unique("hash-expected");
                     let focused = ui.ctx().memory(|m| m.has_focus(hid));
                     // `.hash-input { background: rgba(255,255,255,.03) }`
                     ui.painter().rect_filled(
@@ -1213,7 +1211,7 @@ fn hash_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                         pos2(verify.min.x - 8.0 - cancel_w, fr.min.y),
                         vec2(cancel_w, 32.0),
                     );
-                    let cr = ui.interact(cancel, egui::Id::new("hash-cancel"), Sense::click());
+                    let cr = ui.interact(cancel, egui::Id::unique("hash-cancel"), Sense::click());
                     ui.painter().rect_filled(
                         cancel,
                         CornerRadius::same(8),
@@ -1234,7 +1232,7 @@ fn hash_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                         want_close = true;
                     }
 
-                    let vr = ui.interact(verify, egui::Id::new("hash-verify"), Sense::click());
+                    let vr = ui.interact(verify, egui::Id::unique("hash-verify"), Sense::click());
                     let fill = if can_verify {
                         p.accent
                     } else {
@@ -1387,7 +1385,7 @@ fn context_menu(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     // Submenu rect from the previous frame (same geometry, so the click that
     // lands on a group row counts as "inside").
     let sub_rect = if state.cm_group_menu {
-        ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("cm_sub_rect")))
+        ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique("cm_sub_rect")))
     } else {
         None
     };
@@ -1406,7 +1404,7 @@ fn context_menu(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
 
     let mut open_sub: Option<Rect> = None;
     if !close {
-        egui::Area::new(egui::Id::new("cm-menu"))
+        egui::Area::new(egui::Id::unique("cm-menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos2(x, y))
             .show(ctx, |ui| {
@@ -1458,7 +1456,7 @@ fn context_menu(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                     let r = Rect::from_min_size(pos2(menu.min.x, yy), vec2(menu_w, ITEM_H));
                     let rr = ui.interact(
                         r,
-                        egui::Id::new("cm-item").with(i),
+                        egui::Id::unique("cm-item").with(i),
                         Sense::click(),
                     );
                     if rr.hovered() {
@@ -1507,7 +1505,7 @@ fn context_menu(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                     );
                     yy += 1.0;
                     let r = Rect::from_min_size(pos2(menu.min.x, yy), vec2(menu_w, ITEM_H));
-                    let rr = ui.interact(r, egui::Id::new("cm-remove"), Sense::click());
+                    let rr = ui.interact(r, egui::Id::unique("cm-remove"), Sense::click());
                     if rr.hovered() {
                         ui.painter().rect_filled(
                             r,
@@ -1543,13 +1541,13 @@ fn context_menu(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     if let Some(r) = open_sub {
         state.cm_group_menu = true;
         ctx.data_mut(|d| {
-            d.insert_temp(egui::Id::new("cm_sub_anchor"), pos2(r.max.x + 4.0, r.min.y))
+            d.insert_temp(egui::Id::unique("cm_sub_anchor"), pos2(r.max.x + 4.0, r.min.y))
         });
     }
     if state.cm_group_menu && !close {
         {
             let anchor = ctx
-                .data(|d| d.get_temp::<egui::Pos2>(egui::Id::new("cm_sub_anchor")))
+                .data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique("cm_sub_anchor")))
                 .unwrap_or_else(|| {
                     // Harness path: no row was clicked, so anchor at the row's slot.
                     let idx = items
@@ -1577,7 +1575,7 @@ fn context_menu(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
             let sx = anchor.x.clamp(8.0, (vw - w - 8.0).max(8.0));
             let sy = anchor.y.clamp(8.0, (vh - h - 8.0).max(8.0));
             let sub = Rect::from_min_size(pos2(sx, sy), vec2(w, h));
-            ctx.data_mut(|d| d.insert_temp(egui::Id::new("cm_sub_rect"), sub));
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cm_sub_rect"), sub));
 
             let mut pick: Option<String> = None;
             let mut back = false;
@@ -1586,7 +1584,7 @@ fn context_menu(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                 .iter()
                 .map(|g| (g.id.clone(), g.name.clone(), g.egui_color()))
                 .collect();
-            egui::Area::new(egui::Id::new("cm-submenu"))
+            egui::Area::new(egui::Id::unique("cm-submenu"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(sub.min)
                 .show(ctx, |ui| {
@@ -1604,7 +1602,7 @@ fn context_menu(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                     // `.submenu-back` (arrow_back 18px) + title, gap 8.
                     let bk = ui.interact(
                         Rect::from_min_size(pos2(sub.min.x + 12.0, sub.min.y + 9.0), vec2(18.0, 18.0)),
-                        egui::Id::new("cm-sub-back"),
+                        egui::Id::unique("cm-sub-back"),
                         Sense::click(),
                     );
                     mi::paint_centered(
@@ -1637,7 +1635,7 @@ fn context_menu(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                         let row = Rect::from_min_size(pos2(sub.min.x, yy), vec2(sub.width(), ITEM_H));
                         let rr = ui.interact(
                             row,
-                            egui::Id::new("cm-sub-item").with(i),
+                            egui::Id::unique("cm-sub-item").with(i),
                             Sense::click(),
                         );
                         if rr.hovered() {

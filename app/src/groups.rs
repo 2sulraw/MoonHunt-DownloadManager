@@ -140,6 +140,11 @@ pub fn load_groups() -> Vec<DownloadGroup> {
 }
 
 pub fn save_groups(groups: &[DownloadGroup]) {
+    // The fake-groups harness seeds in-memory containers only; any save path
+    // (reorder, collapse toggle, edit) would clobber the real `moonhunt_groups`.
+    if std::env::var_os("MOONHUNT_FAKE_GROUPS").is_some() {
+        return;
+    }
     if let Ok(v) = serde_json::to_value(groups) {
         let _ = moonhunt_core::db::set_setting_json(STORAGE_KEY, &v);
     }

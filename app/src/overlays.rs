@@ -51,7 +51,7 @@ pub fn close_dialog(state: &mut UiState, ctx: &egui::Context) {
     let card_h_guess = 380.0;
     let card_guess = Rect::from_center_size(screen.center(), vec2(w, card_h_guess));
 
-    egui::Area::new(egui::Id::new("close-overlay"))
+    egui::Area::new(egui::Id::unique("close-overlay"))
         .order(egui::Order::Middle)
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -67,7 +67,7 @@ pub fn close_dialog(state: &mut UiState, ctx: &egui::Context) {
             }
         });
 
-    egui::Area::new(egui::Id::new("close-dialog"))
+    egui::Area::new(egui::Id::unique("close-dialog"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -90,7 +90,7 @@ pub fn close_dialog(state: &mut UiState, ctx: &egui::Context) {
                         pos2(card.max.x - 12.0 - 30.0, card.min.y + 12.0),
                         vec2(30.0, 30.0),
                     );
-                    let xresp = ui.interact(xr, egui::Id::new("close-dialog-x"), Sense::click());
+                    let xresp = ui.interact(xr, egui::Id::unique("close-dialog-x"), Sense::click());
                     let xhov = xresp.hovered();
                     ui.painter().rect_filled(
                         xr,
@@ -191,7 +191,7 @@ pub fn close_dialog(state: &mut UiState, ctx: &egui::Context) {
                     let cancel_label = state.t("Cancel");
                     let cw = text_w(ui, cancel_label, &cf);
                     let cr = Rect::from_center_size(fr.center(), vec2(cw + 32.0, 30.0));
-                    let cresp = ui.interact(cr, egui::Id::new("close-dialog-cancel"), Sense::click());
+                    let cresp = ui.interact(cr, egui::Id::unique("close-dialog-cancel"), Sense::click());
                     let chov = cresp.hovered();
                     if chov {
                         ui.painter().rect_filled(cr, CornerRadius::same(8), p.hover_veil);
@@ -256,7 +256,7 @@ fn close_option(
 ) -> bool {
     let (r, _) = ui.allocate_exact_size(vec2(w, 62.0), Sense::hover());
     let rect = Rect::from_min_size(pos2(r.min.x + 18.0, r.min.y), vec2(w - 36.0, 62.0));
-    let resp = ui.interact(rect, egui::Id::new(id), Sense::click());
+    let resp = ui.interact(rect, egui::Id::unique(id), Sense::click());
     let hov = resp.hovered();
     let (tint, border) = match kind {
                         OptKind::Accent => (p.accent, p.accent),
@@ -403,7 +403,7 @@ pub fn about_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
 
     // `.about-modal-overlay { background: rgba(0,0,0,.5) }` (its
     // `backdrop-filter: blur(4px)` is not reproduced).
-    egui::Area::new(egui::Id::new("about-overlay"))
+    egui::Area::new(egui::Id::unique("about-overlay"))
         .order(egui::Order::Middle)
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -422,7 +422,7 @@ pub fn about_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     let inner_x = card.min.x + 1.0;
     let cx = card.center().x;
 
-    egui::Area::new(egui::Id::new("about-modal"))
+    egui::Area::new(egui::Id::unique("about-modal"))
         .order(egui::Order::Foreground)
         .fixed_pos(card.min)
         .show(ctx, |ui| {
@@ -454,7 +454,7 @@ pub fn about_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                 pos2(card.max.x - 1.0 - 12.0 - 28.0, card.min.y + 1.0 + 12.0),
                 vec2(28.0, 28.0),
             );
-            let xresp = ui.interact(xr, egui::Id::new("about-modal-x"), Sense::click());
+            let xresp = ui.interact(xr, egui::Id::unique("about-modal-x"), Sense::click());
             painter.rect_filled(xr, CornerRadius::same(6), p.hover_veil);
             mi::paint_centered(
                 painter,
@@ -530,7 +530,7 @@ pub fn about_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                 pos2(inner_x + 16.0, card.min.y + hero_h + 12.0),
                 vec2(card_w, gh_card_h),
             );
-            let gresp = ui.interact(gh, egui::Id::new("about-modal-github"), Sense::click());
+            let gresp = ui.interact(gh, egui::Id::unique("about-modal-github"), Sense::click());
             let ghov = gresp.hovered();
             painter.rect_filled(
                 gh,
@@ -578,7 +578,7 @@ pub fn about_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                 pos2(inner_x + 16.0, card.min.y + hero_h + gh_h),
                 vec2(card_w, upd_card_h),
             );
-            let uresp = ui.interact(up, egui::Id::new("about-modal-check"), Sense::click());
+            let uresp = ui.interact(up, egui::Id::unique("about-modal-check"), Sense::click());
             let uhov = uresp.hovered() && !checking;
             painter.rect_filled(
                 up,
@@ -812,7 +812,7 @@ pub fn update_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     let mut close = false;
 
     // `.um-overlay { background: rgba(0,0,0,.5) }` + click-outside close.
-    egui::Area::new(egui::Id::new("update-overlay"))
+    egui::Area::new(egui::Id::unique("update-overlay"))
         .order(egui::Order::Middle)
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -832,7 +832,7 @@ pub fn update_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     let inner_x = card.min.x + 21.0;
     let inner_r = card.max.x - 21.0;
 
-    egui::Area::new(egui::Id::new("update-modal"))
+    egui::Area::new(egui::Id::unique("update-modal"))
         .order(egui::Order::Foreground)
         .fixed_pos(card.min)
         .show(ctx, |ui| {
@@ -864,7 +864,7 @@ pub fn update_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                 pos2(card.max.x - 1.0 - 12.0 - 28.0, card.min.y + 1.0 + 12.0),
                 vec2(28.0, 28.0),
             );
-            let xresp = ui.interact(xr, egui::Id::new("update-modal-x"), Sense::click());
+            let xresp = ui.interact(xr, egui::Id::unique("update-modal-x"), Sense::click());
             let xhov = xresp.hovered();
             painter.rect_filled(xr, CornerRadius::same(6), p.hover_veil);
             mi::paint_centered(
@@ -955,7 +955,7 @@ pub fn update_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
             let by = card.min.y + actions_top;
             let bw = (content_w - 10.0) * 0.5;
             let later = Rect::from_min_size(pos2(inner_x, by), vec2(bw, 38.0));
-            let lresp = ui.interact(later, egui::Id::new("update-modal-later"), Sense::click());
+            let lresp = ui.interact(later, egui::Id::unique("update-modal-later"), Sense::click());
             let lhov = lresp.hovered();
             painter.rect_filled(later, CornerRadius::same(10), p.hover_veil);
             painter.rect_stroke(
@@ -973,7 +973,7 @@ pub fn update_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                 pos2(inner_x + bw + 10.0, by),
                 vec2(bw, 38.0),
             );
-            let iresp = ui.interact(inst, egui::Id::new("update-modal-install"), Sense::click());
+            let iresp = ui.interact(inst, egui::Id::unique("update-modal-install"), Sense::click());
             let ihov = iresp.hovered() && !state.upd_installing;
             let dim = state.upd_installing;
             let (ifill, iborder, ifg) = if dim {
@@ -1107,7 +1107,7 @@ pub fn update_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
             // ── "View changelog on GitHub" footer link ───────────────────
             let fy = card.min.y + footer_top;
             let fr = Rect::from_min_size(pos2(inner_x, fy), vec2(content_w, 33.4));
-            let fresp = ui.interact(fr, egui::Id::new("update-modal-changelog"), Sense::click());
+            let fresp = ui.interact(fr, egui::Id::unique("update-modal-changelog"), Sense::click());
             let fhov = fresp.hovered();
             if fhov {
                 painter.rect_filled(fr, CornerRadius::same(8), with_alpha(p.accent, 0.04));
@@ -1171,7 +1171,7 @@ fn galley(
 
 // ── ClipboardToast ──────────────────────────────────────────────────────
 
-/// Fixed stack 100px above the bottom edge, newest at the bottom
+/// Fixed stack 24px above the bottom edge, newest at the bottom
 /// (`flex-direction: column-reverse`).
 pub fn clipboard_toasts(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     let _ = cctx;
@@ -1181,7 +1181,7 @@ pub fn clipboard_toasts(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     let p = mk::pal();
     let screen = ctx.content_rect();
     let w = 380.0_f32.min((screen.width() - 40.0).max(280.0));
-    let bottom = screen.max.y - 100.0;
+    let bottom = screen.max.y - 24.0;
     // Height per card: 12 + body + 10 + actions 24 + 12.
     let title_font = semi(12.0);
     let url_font = prop(11.0);
@@ -1202,7 +1202,7 @@ pub fn clipboard_toasts(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
         y -= card_h + 8.0;
         let mut added = false;
         let mut dismissed = false;
-        egui::Area::new(egui::Id::new(("clip-toast", *id)))
+        egui::Area::new(egui::Id::unique(("clip-toast", *id)))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
@@ -1302,7 +1302,7 @@ fn clip_btn(
         pos2(right - (tw + 28.0), bottom - 24.0),
         vec2(tw + 28.0, 24.0),
     );
-    let resp = ui.interact(rect, egui::Id::new(("clip-btn", salt, label)), Sense::click());
+    let resp = ui.interact(rect, egui::Id::unique(("clip-btn", salt, label)), Sense::click());
     let hovered = resp.hovered();
     if primary {
         // `.toast-btn-primary:hover` → `box-shadow: 0 2px 8px rgba(accent,.3)`,

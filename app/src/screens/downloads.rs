@@ -26,7 +26,7 @@ pub fn show(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
     // raised by the button and consumed on the next ScrollArea build.
     let jump_top = ui
         .ctx()
-        .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("dl_scroll_to_top")))
+        .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("dl_scroll_to_top")))
         .unwrap_or(false);
     let mut sa = ScrollArea::vertical().auto_shrink([false, false]);
     if jump_top {
@@ -52,7 +52,7 @@ pub fn show(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
                 }
             })
             .state
-            .offset()
+            .clamped_offset()
             .y
         })
         .inner;
@@ -62,7 +62,7 @@ pub fn show(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
     }
     if state.sort_menu_open {
         let anchor = ui
-            .data(|d| d.get_temp::<Rect>(egui::Id::new("dl_sort_anchor")))
+            .data(|d| d.get_temp::<Rect>(egui::Id::unique("dl_sort_anchor")))
             .unwrap_or_else(|| Rect::from_min_size(pos2(0.0, 0.0), vec2(0.0, 0.0)));
         let menu = sort_menu(state, ui, anchor);
         // Any click outside the menu and its button closes it. Skip the frame
@@ -84,7 +84,7 @@ pub fn show(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
     // drawn above the cards as a Foreground area.
     if let Some(gid) = state.g_menu_gid.clone() {
         let anchor = ui
-            .data(|d| d.get_temp::<Rect>(egui::Id::new("dl_group_anchor")))
+            .data(|d| d.get_temp::<Rect>(egui::Id::unique("dl_group_anchor")))
             .unwrap_or_else(|| Rect::from_min_size(pos2(0.0, 0.0), vec2(0.0, 0.0)));
         let menu = group_menu(state, ctx, ui, anchor, &gid);
         let (clicked, pos) =
@@ -99,7 +99,7 @@ pub fn show(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
     } else {
         // Reset the ghost lift animation when not dragging.
         ui.ctx()
-            .animate_bool_with_time(egui::Id::new("dl_drag_ghost_anim"), false, 0.12);
+            .animate_bool_with_time(egui::Id::unique("dl_drag_ghost_anim"), false, 0.12);
     }
 }
 
@@ -111,7 +111,7 @@ fn draw_drag_ghost(state: &UiState, ui: &Ui) {
     let p = mk::pal();
     let t = ui
         .ctx()
-        .animate_bool_with_time(egui::Id::new("dl_drag_ghost_anim"), true, 0.14);
+        .animate_bool_with_time(egui::Id::unique("dl_drag_ghost_anim"), true, 0.14);
     let lift = 4.0 * t;
 
     let (title, badge, accent_col) = if let Some(gid) = state.drag_gid.as_deref() {
@@ -142,7 +142,7 @@ fn draw_drag_ghost(state: &UiState, ui: &Ui) {
     let ghost_pos = pos2(pos.x + 14.0, pos.y - h * 0.5 - lift);
     let rect = Rect::from_min_size(ghost_pos, vec2(w, h));
 
-    egui::Area::new(egui::Id::new("dl_drag_ghost"))
+    egui::Area::new(egui::Id::unique("dl_drag_ghost"))
         .order(egui::Order::Tooltip)
         .interactable(false)
         .fixed_pos(ghost_pos)
@@ -256,7 +256,7 @@ fn group_menu(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, anchor: Rect, gid: &s
     let rect = Rect::from_min_size(pos, vec2(w, h));
 
     let mut picked: Option<String> = None;
-    egui::Area::new(egui::Id::new("dl_group_menu"))
+    egui::Area::new(egui::Id::unique("dl_group_menu"))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(ui.ctx(), |ui| {
@@ -296,7 +296,7 @@ fn group_menu(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, anchor: Rect, gid: &s
                 );
                 let rr = ui.interact(
                     row,
-                    egui::Id::new("dl_group_item").with(i),
+                    egui::Id::unique("dl_group_item").with(i),
                     Sense::click(),
                 );
                 if rr.hovered() {
@@ -454,6 +454,7 @@ fn draw_text_spaced(
     Rect::from_min_size(pos2(at.x + anchor_x, y), vec2(total, height))
 }
 
+#[allow(dead_code)]
 fn bold(size: f32) -> FontId {
     FontId::new(size, tokens::typography::bold_family())
 }
@@ -481,7 +482,7 @@ fn paint_card(ui: &Ui, rect: Rect, r: f32, fill: Color32, stroke_c: Color32) {
 /// The caller nudges the card down and tints its border by this factor.
 fn card_press(ui: &Ui, gid: &str, resp: &egui::Response) -> f32 {
     let press = ui.ctx().animate_bool_with_time(
-        egui::Id::new("dlc_press").with(gid),
+        egui::Id::unique("dlc_press").with(gid),
         resp.is_pointer_button_down_on(),
         0.10,
     );
@@ -496,7 +497,7 @@ fn card_press(ui: &Ui, gid: &str, resp: &egui::Response) -> f32 {
 fn card_ripple(ui: &Ui, gid: &str, rect: Rect, resp: &egui::Response, accent: Color32) {
     const RIPPLE_SECS: f64 = 0.5;
     let now = ui.input(|i| i.time);
-    let id = egui::Id::new("dlc_ripple").with(gid);
+    let id = egui::Id::unique("dlc_ripple").with(gid);
     let mut anim = ui.data(|d| d.get_temp::<(Pos2, f64, bool)>(id));
     let down = resp.is_pointer_button_down_on();
     let was_down = anim.map(|a| a.2).unwrap_or(false);
@@ -539,6 +540,7 @@ fn card_ripple(ui: &Ui, gid: &str, rect: Rect, resp: &egui::Response, accent: Co
 //
 // NOTE: rendered as a grid of solid fills, NOT a vertex mesh â€” egui's mesh
 // renderer leaked triangles beyond the geometry in this build.
+#[allow(dead_code)]
 fn diag_gradient(ui: &Ui, rect: Rect, radius: u8, c_from: Color32, c_to: Color32, c_bg: Color32) {
     diag_gradient_tips(ui, rect, radius, c_from, c_to, c_bg, &TipErase::Flat);
 }
@@ -963,7 +965,7 @@ fn hero(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32) {
     // The `.sort-menu` popover is drawn once in `show()`: the last bar to lay
     // out stores its button rect here, so the sticky toolbar wins when both
     // exist.
-    ui.data_mut(|d| d.insert_temp(egui::Id::new("dl_sort_anchor"), sort_rect));
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_sort_anchor"), sort_rect));
 }
 
 // --- Toolbar colours (CSS variables) -------------------------------------
@@ -1014,8 +1016,8 @@ fn filter_bar(state: &mut UiState, ui: &mut Ui, fb: Rect, salt: &str) {
     // `.filter-btn-indicator { transition: transform .22s }` — pos-N slides one
     // button (28 + 2 gap) at a time.
     let ind_x = ui.ctx().animate_value_with_time(
-        egui::Id::new("dl_filter_ind").with(salt),
-        fb.min.x + 7.0 + idx as f32 * 30.0,
+        egui::Id::unique("dl_filter_ind").with(salt),
+        fb.min.x + 6.0 + idx as f32 * 30.0,
         0.22,
     );
     let ind = Rect::from_min_size(pos2(ind_x, fb.min.y + 11.0), vec2(28.0, 28.0));
@@ -1050,10 +1052,10 @@ fn filter_bar(state: &mut UiState, ui: &mut Ui, fb: Rect, salt: &str) {
         .rect_filled(ind, CornerRadius::same(6), toolbar_active(&p));
     for (i, icon) in FILTER_ICONS.iter().enumerate() {
         let b = Rect::from_min_size(
-            pos2(fb.min.x + 7.0 + i as f32 * 30.0, fb.min.y + 11.0),
+            pos2(fb.min.x + 6.0 + i as f32 * 30.0, fb.min.y + 11.0),
             vec2(28.0, 28.0),
         );
-        let id = egui::Id::new("dl_filter").with(salt).with(i);
+        let id = egui::Id::unique("dl_filter").with(salt).with(i);
         let r = ui.interact(b, id, Sense::click());
         let active = i == idx;
         let color = if active || r.hovered() {
@@ -1113,7 +1115,7 @@ fn bar_box(
     // the box (1px border + 6px padding).
     let mut x = bar.min.x + 7.0;
     let btn = |ui: &Ui, rect: Rect, icon: &str, active: bool, id: &str, tip: &str| -> bool {
-        let r = ui.interact(rect, egui::Id::new(id).with(salt), Sense::click());
+        let r = ui.interact(rect, egui::Id::unique(id).with(salt), Sense::click());
         let color = if active || r.hovered() {
             p.accent_strong
         } else {
@@ -1264,10 +1266,29 @@ fn bar_box(
     x += 28.0 + 2.0;
     // `.btn-add-icon`: 36x36 accent gradient circle, dark `add` glyph.
     // box-shadow: 0 2px 8px rgba(var(--accent-rgb),.3).
-    let add = Rect::from_min_size(pos2(x, bar.min.y + 7.0), vec2(36.0, 36.0));
-    css_glow(ui, add, 18.0, 2.0, 8.0, p.accent, 0.24);
+    let add_hit = Rect::from_min_size(pos2(x, bar.min.y + 7.0), vec2(36.0, 36.0));
+    let add_r = ui.interact(add_hit, egui::Id::unique("dl_add").with(salt), Sense::click());
+    // Hover grows the circle and brightens its glow; a press dips it. The base
+    // rect stays the hit target so the scaled paint can't chase the cursor.
+    let hover = ui.ctx().animate_value_with_time(
+        egui::Id::unique("dl_add_hover").with(salt),
+        if add_r.hovered() { 1.0 } else { 0.0 },
+        0.12,
+    );
+    let press = ui.ctx().animate_bool_with_time(
+        egui::Id::unique("dl_add_press").with(salt),
+        add_r.is_pointer_button_down_on(),
+        0.08,
+    );
+    if hover > 0.0 || press > 0.0 {
+        ui.ctx().request_repaint();
+    }
+    let add = Rect::from_center_size(
+        add_hit.center(),
+        add_hit.size() * (1.0 + 0.08 * hover - 0.06 * press),
+    );
+    css_glow(ui, add, 18.0, 2.0, 8.0, p.accent, 0.24 + 0.24 * hover);
     circle_gradient(ui.painter(), add, p.accent, mk::blend(base, p.accent, 0.7));
-    let add_r = ui.interact(add, egui::Id::new("dl_add").with(salt), Sense::click());
     if add_r.clicked() {
         state.show_new_download = true;
         state.nd_focus_next = true;
@@ -1323,7 +1344,7 @@ fn sticky_toolbar(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
     // Backdrop under the bar: the toolbar wash over the surface below it.
     let base = mk::blend(p.bg_surface, Color32::BLACK, if p.is_light { 0.0 } else { 0.15 });
     let sort_rect = bar_box(state, ctx, ui, bar, true, base, "dl_sticky");
-    ui.data_mut(|d| d.insert_temp(egui::Id::new("dl_sort_anchor"), sort_rect));
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_sort_anchor"), sort_rect));
 }
 
 /// `.scroll-top-btn`: 44px circle, bottom/right 24, appears past 400px.
@@ -1332,7 +1353,7 @@ fn scroll_top_button(ui: &mut Ui) {
     let screen = ui.ctx().content_rect();
     let c = pos2(screen.max.x - 24.0 - 22.0, screen.max.y - 24.0 - 22.0);
     let r = Rect::from_center_size(c, vec2(44.0, 44.0));
-    let resp = ui.interact(r, egui::Id::new("dl_scroll_top"), Sense::click());
+    let resp = ui.interact(r, egui::Id::unique("dl_scroll_top"), Sense::click());
     // `.scroll-top-btn { box-shadow: var(--shadow-lg) }` — black .45 in dark,
     // rgba(16,24,40,.12) in light.
     let (ink, a) = if p.is_light {
@@ -1360,7 +1381,7 @@ fn scroll_top_button(ui: &mut Ui) {
     }
     if resp.clicked() {
         ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("dl_scroll_to_top"), true));
+            .data_mut(|d| d.insert_temp(egui::Id::unique("dl_scroll_to_top"), true));
     }
 }
 
@@ -1393,7 +1414,7 @@ fn sort_menu(state: &mut UiState, ui: &mut Ui, sort_btn: Rect) -> Rect {
         pos2(sort_btn.max.x - menu_w, sort_btn.max.y + 6.0),
         vec2(menu_w, h),
     );
-    egui::Area::new(egui::Id::new("dl_sort_menu"))
+    egui::Area::new(egui::Id::unique("dl_sort_menu"))
         .fixed_pos(outer.min)
         .order(egui::Order::Foreground)
         .show(ui.ctx(), |ui| {
@@ -1433,7 +1454,7 @@ fn sort_menu(state: &mut UiState, ui: &mut Ui, sort_btn: Rect) -> Rect {
                     pos2(menu.min.x + 7.0, y),
                     vec2(menu_w - 14.0, ITEM_H),
                 );
-                let rr = ui.interact(r, egui::Id::new("dl_smi").with(text), Sense::click());
+                let rr = ui.interact(r, egui::Id::unique("dl_smi").with(text), Sense::click());
                 if rr.hovered() {
                     ui.painter().rect_filled(
                         r,
@@ -1473,7 +1494,7 @@ fn sort_menu(state: &mut UiState, ui: &mut Ui, sort_btn: Rect) -> Rect {
                     pos2(menu.min.x + 7.0, y),
                     vec2(menu_w - 14.0, ITEM_H),
                 );
-                let rr = ui.interact(r, egui::Id::new("dl_smo").with(text), Sense::click());
+                let rr = ui.interact(r, egui::Id::unique("dl_smo").with(text), Sense::click());
                 if rr.hovered() {
                     ui.painter().rect_filled(
                         r,
@@ -1646,7 +1667,7 @@ fn list(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, _w: f32) {
 fn group_at(ui: &Ui, state: &UiState, pos: Pos2) -> Option<String> {
     state.groups.iter().find_map(|g| {
         ui.ctx()
-            .data(|d| d.get_temp::<Rect>(egui::Id::new("dl_group_rect").with(&g.id)))
+            .data(|d| d.get_temp::<Rect>(egui::Id::unique("dl_group_rect").with(&g.id)))
             .filter(|r| r.contains(pos))
             .map(|_| g.id.clone())
     })
@@ -1656,7 +1677,7 @@ fn group_at(ui: &Ui, state: &UiState, pos: Pos2) -> Option<String> {
 fn card_at(ui: &Ui, state: &UiState, pos: Pos2) -> Option<String> {
     state.downloads.iter().find_map(|d| {
         ui.ctx()
-            .data(|d2| d2.get_temp::<Rect>(egui::Id::new("dl_card_rect").with(&d.gid)))
+            .data(|d2| d2.get_temp::<Rect>(egui::Id::unique("dl_card_rect").with(&d.gid)))
             .filter(|r| r.contains(pos))
             .map(|_| d.gid.clone())
     })
@@ -1676,6 +1697,13 @@ fn drop_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, gid: &str, from_group:
     );
     if let Some(target) = group_at(ui, state, pos) {
         if from_group == Some(target.as_str()) {
+            // Dropped back inside its own container: reorder among its members
+            // instead of bailing (the container wins over the card hit-test).
+            if let Some(card) = card_at(ui, state, pos) {
+                if card != gid {
+                    state.manual_move(gid, &card);
+                }
+            }
             return;
         }
         if state
@@ -1828,7 +1856,7 @@ fn draw_group(
     let total_h = header_h + body_h;
     let (rect, _) = ui.allocate_exact_size(vec2(w, total_h), Sense::hover());
     // Grab-mode drop zone: a card released anywhere over the container joins it.
-    ui.data_mut(|d| d.insert_temp(egui::Id::new("dl_group_rect").with(group_id), rect));
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_group_rect").with(group_id), rect));
     if std::env::var("MOONHUNT_GRAB").is_ok() {
         eprintln!("[rect] group {group_id} {rect:?}");
     }
@@ -2043,7 +2071,7 @@ fn draw_group(
     // buttons so those buttons stay on top of the header's hit area.
     let hdr = ui.interact(
         header,
-        egui::Id::new("grp_hdr").with(group_id),
+        egui::Id::unique("grp_hdr").with(group_id),
         if state.grab_enabled {
             Sense::click_and_drag()
         } else {
@@ -2067,6 +2095,8 @@ fn draw_group(
                 if target != group_id {
                     state.group_reorder(group_id, &target);
                 }
+            } else if let Some(target) = card_at(ui, state, pos) {
+                state.group_move_to_card(group_id, &target);
             }
         }
     }
@@ -2079,7 +2109,7 @@ fn draw_group(
         let b = Rect::from_min_size(pos2(bx, top_cy - btn * 0.5), vec2(btn, btn));
         let rr = ui.interact(
             b,
-            egui::Id::new("grp_btn").with(group_id).with(icon),
+            egui::Id::unique("grp_btn").with(group_id).with(icon),
             Sense::click(),
         );
         if rr.hovered() {
@@ -2401,7 +2431,7 @@ fn draw_card_top(
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, CARD_H), Sense::hover());
     // Drop-target bookkeeping for the grab-mode drag (see `drop_card`).
-    ui.data_mut(|d| d.insert_temp(egui::Id::new("dl_card_rect").with(&card.gid), rect));
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_card_rect").with(&card.gid), rect));
     if std::env::var("MOONHUNT_GRAB").is_ok() {
         eprintln!("[rect] card {} {rect:?}", card.gid);
     }
@@ -2410,7 +2440,7 @@ fn draw_card_top(
     } else {
         Sense::click()
     };
-    let card_r = ui.interact(rect, egui::Id::new("dlc").with(&card.gid), sense);
+    let card_r = ui.interact(rect, egui::Id::unique("dlc").with(&card.gid), sense);
     if state.grab_enabled && card_r.hovered() && state.drag_gid.is_none() && state.drag_group.is_none() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
@@ -2513,7 +2543,7 @@ fn draw_card_top(
     let mut ax = rect.max.x - 16.0 - n * 28.0 - (n - 1.0) * 1.0;
     for (icon, danger) in &actions {
         let b = Rect::from_min_size(pos2(ax, rect.min.y + 13.0), vec2(28.0, 28.0));
-        let rr = ui.interact(b, egui::Id::new("dlcb").with(&card.gid).with(icon), Sense::click());
+        let rr = ui.interact(b, egui::Id::unique("dlcb").with(&card.gid).with(icon), Sense::click());
         if rr.hovered() {
             ui.painter().rect_filled(
                 b,
@@ -2658,7 +2688,7 @@ fn draw_card_top(
             egui::Tooltip::always_open(
                 ui.ctx().clone(),
                 ui.layer_id(),
-                egui::Id::new(("fs-tip", &card.gid)),
+                egui::Id::unique(("fs-tip", &card.gid)),
                 egui::PopupAnchor::Pointer,
             )
             .show(|ui| {
@@ -2770,12 +2800,12 @@ fn draw_card_top(
         // `.dlc-btn-sm.error-sm`: hover-bg chip, 10.5/600 muted, pad 4 8.
         let ef = semibold(10.5);
         let err_label = state.t("Error");
-        let bw = 16.0 + 13.0 + 4.0 + text_width(ui, err_label, ef.clone());
+        let bw = 8.0 + 13.0 + 4.0 + text_width(ui, err_label, ef.clone()) + 8.0;
         let b = Rect::from_min_size(
             pos2(rect.min.x + 16.0 + 12.0 + 3.0 + cw + 8.0, bottom_cy - 11.15),
             vec2(bw, 22.3),
         );
-        let rr = ui.interact(b, egui::Id::new("dlc_err").with(&card.gid), Sense::click());
+        let rr = ui.interact(b, egui::Id::unique("dlc_err").with(&card.gid), Sense::click());
         ui.painter().rect_filled(
             b,
             CornerRadius::same(6),
@@ -2788,7 +2818,7 @@ fn draw_card_top(
         mi::paint_centered(ui.painter(), pos2(b.min.x + 8.0 + 6.5, b.center().y), "receipt_long", 13.0, p.text_muted);
         draw_text(
             ui,
-            pos2(b.min.x + 16.0 + 13.0 + 4.0, b.center().y),
+            pos2(b.min.x + 8.0 + 13.0 + 4.0, b.center().y),
             Align2::LEFT_CENTER,
             err_label,
             ef,
@@ -2812,7 +2842,7 @@ fn draw_card_top(
             pos2(rect.max.x - 16.0 - bw, bottom_cy - 11.15),
             vec2(bw, 22.3),
         );
-        let rr = ui.interact(b, egui::Id::new("dlc_grp").with(&card.gid), Sense::click());
+        let rr = ui.interact(b, egui::Id::unique("dlc_grp").with(&card.gid), Sense::click());
         ui.painter().rect_filled(
             b,
             CornerRadius::same(6),
@@ -2843,7 +2873,7 @@ fn draw_card_top(
             if rr.hovered() { p.accent_strong } else { p.text_muted },
         );
         if rr.clicked() {
-            ui.data_mut(|d| d.insert_temp(egui::Id::new("dl_group_anchor"), b));
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_group_anchor"), b));
             state.g_menu_gid = if state.g_menu_gid.as_deref() == Some(card.gid.as_str()) {
                 None
             } else {
@@ -3006,7 +3036,7 @@ const COMPACT_H: f32 = 48.0;
 /// `add_space`, so the scroll extent is unchanged.
 fn culled_row(ui: &mut Ui, index: usize, force: bool, mut draw: impl FnMut(&mut Ui)) {
     const PAD: f32 = 96.0;
-    let id = egui::Id::new("dl_row_heights");
+    let id = egui::Id::unique("dl_row_heights");
     let clip = ui.clip_rect();
     let top = ui.cursor().min.y;
     // `get_temp_mut_or_default` hands out the cache in place; a clone per row
@@ -3069,13 +3099,13 @@ fn draw_compact_card(
     let p = mk::pal();
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, COMPACT_H), Sense::hover());
-    ui.data_mut(|d| d.insert_temp(egui::Id::new("dl_card_rect").with(&card.gid), rect));
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_card_rect").with(&card.gid), rect));
     let sense = if state.grab_enabled {
         Sense::click_and_drag()
     } else {
         Sense::click()
     };
-    let row_r = ui.interact(rect, egui::Id::new("dlcc").with(&card.gid), sense);
+    let row_r = ui.interact(rect, egui::Id::unique("dlcc").with(&card.gid), sense);
     if state.grab_enabled && row_r.hovered() && state.drag_gid.is_none() && state.drag_group.is_none() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
@@ -3292,7 +3322,7 @@ fn draw_compact_card(
             egui::Tooltip::always_open(
                 ui.ctx().clone(),
                 ui.layer_id(),
-                egui::Id::new(("fs-tip", &card.gid)),
+                egui::Id::unique(("fs-tip", &card.gid)),
                 egui::PopupAnchor::Pointer,
             )
             .show(|ui| {
@@ -3392,7 +3422,7 @@ fn draw_compact_card(
     let mut ax = actions_x;
     for (icon, danger) in &actions {
         let b = Rect::from_min_size(pos2(ax, rect.min.y + 11.0), vec2(26.0, 26.0));
-        let rr = ui.interact(b, egui::Id::new("dlccb").with(&card.gid).with(icon), Sense::click());
+        let rr = ui.interact(b, egui::Id::unique("dlccb").with(&card.gid).with(icon), Sense::click());
         if rr.hovered() {
             ui.painter().rect_filled(b, CornerRadius::same(5), p.hover_veil);
         }
@@ -3407,7 +3437,7 @@ fn draw_compact_card(
         mi::paint_centered(ui.painter(), b.center(), icon, 15.0, color);
         if rr.clicked() {
             if *icon == "group_add" {
-                ui.data_mut(|d| d.insert_temp(egui::Id::new("dl_group_anchor"), b));
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_group_anchor"), b));
                 state.g_menu_gid = if state.g_menu_gid.as_deref() == Some(card.gid.as_str()) {
                     None
                 } else {

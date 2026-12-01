@@ -1,6 +1,8 @@
 //! MoonKit widgets: custom-painted controls with hover animations so the app
 //! feels engineered instead of "debug gray stock egui".
 
+#![allow(dead_code)]
+
 use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, InnerResponse,
     Layout, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
@@ -92,7 +94,7 @@ pub fn btn(ui: &mut Ui, label: &str, variant: Variant) -> Response {
 
     let id = ui
         .auto_id_with("moonkit-btn")
-        .with(egui::Id::new(label));
+        .with(egui::Id::unique(label));
     let t = ui
         .ctx()
         .animate_value_with_time(id, if resp.hovered() { 1.0 } else { 0.0 }, 0.08);
@@ -194,7 +196,7 @@ pub fn switch(ui: &mut Ui, on: bool, id: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let t = ui
         .ctx()
-        .animate_value_with_time(egui::Id::new(id).with("t"), if on { 1.0 } else { 0.0 }, 0.1);
+        .animate_value_with_time(egui::Id::unique(id).with("t"), if on { 1.0 } else { 0.0 }, 0.1);
     // `.pf-toggle` off track is `--hover-bg`, i.e. the card surface lifted by
     // a light veil. Composited opaque: `blend` round-trips through
     // premultiplied `Color32`, so a translucent veil loses its brightness and
@@ -234,7 +236,7 @@ pub fn icon_btn(
 ) -> Response {
     let p = pal();
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let id = egui::Id::new("icon-btn").with(name).with(ui.id());
+    let id = egui::Id::unique("icon-btn").with(name).with(ui.scope_id());
     let t = ui.ctx().animate_value_with_time(
         id,
         if resp.hovered() { 1.0 } else { 0.0 },
@@ -267,7 +269,7 @@ pub fn seg_switch(ui: &mut Ui, id: &str, left: &str, right: &str, on_right: bool
     ui.painter().rect_filled(rect, CornerRadius::same(10), p.hover_veil.gamma_multiply(0.5));
     let t = ui
         .ctx()
-        .animate_value_with_time(egui::Id::new(id).with("t"), if on_right { 1.0 } else { 0.0 }, 0.12);
+        .animate_value_with_time(egui::Id::unique(id).with("t"), if on_right { 1.0 } else { 0.0 }, 0.12);
     let half = (width - 8.0) / 2.0;
     let ind = Rect::from_min_size(
         pos2(rect.min.x + 4.0 + t * (half + 4.0), rect.min.y + 4.0),

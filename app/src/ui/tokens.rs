@@ -188,6 +188,7 @@ pub fn palette(mode: Mode) -> Palette {
 /// Corner radius scale (px) — cards get roomier corners, controls 8, pills 999.
 pub const RADIUS_CARD: u8 = 14;
 pub const RADIUS_CONTROL: u8 = 8;
+#[allow(dead_code)]
 pub const RADIUS_PILL: u8 = 99;
 
 /// Spacing scale (px) — 4pt grid.
@@ -195,6 +196,7 @@ pub mod spacing {
     pub const S: f32 = 8.0;
 
     /// Control height for buttons and inputs.
+    #[allow(dead_code)]
     pub const CONTROL_H: f32 = 30.0;
     /// Left navigation rail width (`--sidebar-width`).
     pub const RAIL_W: f32 = 72.0;

@@ -283,7 +283,7 @@ fn speed_card(state: &UiState, ui: &mut egui::Ui, max_w: f32) {
     let by = rect.min.y + 32.0; // `.speed-visual` (h 48) centered in the 112px card
     let dim_color = blend(p.bg_card, p.accent, 0.3);
     for (i, hfrac) in bars.iter().enumerate() {
-        let id = egui::Id::new("speedbar").with(i);
+        let id = egui::Id::unique("speedbar").with(i);
         let h_anim = ui.ctx().animate_value_with_time(id, *hfrac, 0.3);
         let px = bx + i as f32 * 9.0;
         let bar_h = (h_anim / 100.0 * 48.0).max(4.0);

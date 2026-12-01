@@ -560,7 +560,7 @@ pub fn get_all_settings(app: crate::ctx::AppHandle) -> Result<ProxySettings, Str
 pub fn get_download_by_gid(_app: crate::ctx::AppHandle, gid: String) -> Result<Option<serde_json::Value>, String> {
 // Look up a download record by its aria2 GID.
     let conn = db()?;
-    let mut stmt = conn.prepare("SELECT gid, filename, url, size, status, progress, added_at, path, connections, source, ytdlp_token, proxy, error_message FROM downloads WHERE gid = ?1")
+    let mut stmt = conn.prepare("SELECT gid, filename, url, size, status, progress, added_at, path, connections, source, ytdlp_token, proxy, error_message, size_bytes FROM downloads WHERE gid = ?1")
         .map_err(|e| format!("Query error: {}", e))?;
 
     let result = stmt.query_row([&gid], |row| {
@@ -578,6 +578,7 @@ pub fn get_download_by_gid(_app: crate::ctx::AppHandle, gid: String) -> Result<O
             "ytdlp_token": row.get::<_, Option<String>>(10)?,
             "proxy": row.get::<_, Option<String>>(11)?,
                 "errorMessage": row.get::<_, Option<String>>(12)?,
+            "size_bytes": row.get::<_, Option<u64>>(13)?,
         }))
     }).ok();
     

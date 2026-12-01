@@ -26,7 +26,7 @@ fn flags() -> &'static HashMap<&'static str, &'static [u8]> {
 /// Cached texture handle for a locale flag (28×21 CSS px in the old app).
 pub fn texture(ctx: &egui::Context, code: &str) -> Option<TextureHandle> {
     let bytes = *flags().get(code)?;
-    let id = egui::Id::new(("lang-flag", code));
+    let id = egui::Id::unique(("lang-flag", code));
     let cached = ctx.data_mut(|d| d.get_temp::<TextureHandle>(id));
     if let Some(t) = cached {
         return Some(t);

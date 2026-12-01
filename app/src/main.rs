@@ -241,10 +241,10 @@ impl App {
             if v == "update" || v == "updprog" || v == "upderr" {
                 // Update modal parity harness (no live release in dev).
                 s.ui.update_info = Some(crate::state::UpdateInfo {
-                    version: "v0.0.7".to_owned(),
-                    url: "https://github.com/2sulraw/MoonHunt-DownloadManager/releases/tag/v0.0.7"
+                    version: "v0.0.8".to_owned(),
+                    url: "https://github.com/2sulraw/MoonHunt-DownloadManager/releases/tag/v0.0.8"
                         .to_owned(),
-                    asset_url: "https://example.com/moonhunt_0.0.7_x64-setup.exe".to_owned(),
+                    asset_url: "https://example.com/moonhunt_0.0.8_x64-setup.exe".to_owned(),
                     body: "## What's new\n\n- Faster aria2 reconnect and resume\n- Addon picker remembers the last tab\n- Download-limit alert handles multi-file torrents\n\n## Fixes\n\n- Clipboard toast no longer stacks on the same link\n- Window drag region stops at the titlebar controls\n- Group progress uses weighted byte totals".to_owned(),
                 });
                 s.ui.show_update_modal = true;
@@ -383,24 +383,35 @@ impl App {
         // Parity harness: `MOONHUNT_FAKE_GROUPS=1` stages a container over the
         // fake downloads (in memory only — the stored `moonhunt_groups` blob is
         // left untouched).
-        if std::env::var("MOONHUNT_FAKE_GROUPS").is_ok() {
-            self.ui.groups = vec![crate::groups::DownloadGroup {
-                id: "g-1760000000000-fake1".to_owned(),
-                name: "Season 3".to_owned(),
-                color: "#42a5f5".to_owned(),
-                member_gids: vec![
-                    "0123456789abcdef".to_owned(),
-                    "fedcba9876543210".to_owned(),
-                    "aaaabbbbccccdddd".to_owned(),
-                ],
-                on_complete: "none".to_owned(),
-                collapsed: false,
-                speed_limit: 0,
-                download_limit_enabled: false,
-                download_limit_bytes: 0,
-                download_limit_used_bytes: 0,
-                added_at: 1_762_000_000_000,
-            }];
+        if let Ok(v) = std::env::var("MOONHUNT_FAKE_GROUPS") {
+            let n: usize = v.parse().unwrap_or(1).max(1);
+            let all = [
+                "0123456789abcdef",
+                "fedcba9876543210",
+                "aaaabbbbccccdddd",
+                "ddddccccbbbbaaaa",
+            ];
+            let colors = ["#42a5f5", "#ef5350", "#66bb6a"];
+            self.ui.groups = (0..n)
+                .map(|i| crate::groups::DownloadGroup {
+                    id: format!("g-1760000000000-fake{}", i + 1),
+                    name: format!("Season {}", i + 3),
+                    color: colors[i % colors.len()].to_owned(),
+                    member_gids: if n == 1 {
+                        all[..3].iter().map(|s| (*s).to_owned()).collect()
+                    } else {
+                        all.iter().skip(i * all.len() / n).take(all.len() / n)
+                            .map(|s| (*s).to_owned()).collect()
+                    },
+                    on_complete: "none".to_owned(),
+                    collapsed: false,
+                    speed_limit: 0,
+                    download_limit_enabled: false,
+                    download_limit_bytes: 0,
+                    download_limit_used_bytes: 0,
+                    added_at: 1_762_000_000_000,
+                })
+                .collect();
         }
         if let Err(e) = moonhunt_core::backend::start_backend(&app) {
             self.error = Some(format!("Backend startup failed: {e}"));
@@ -433,9 +444,9 @@ impl App {
             if let Some(core) = &self.core {
                 core.state_arc().pending_downloads.lock().unwrap().push(
                     moonhunt_core::state::PendingDownload {
-                        url: "https://example.com/releases/moonhunt-0.0.7-x64-setup.exe"
+                        url: "https://example.com/releases/moonhunt-0.0.8-x64-setup.exe"
                             .to_owned(),
-                        filename: "moonhunt-0.0.7-x64-setup.exe".to_owned(),
+                        filename: "moonhunt-0.0.8-x64-setup.exe".to_owned(),
                         headers: None,
                     },
                 );
@@ -570,6 +581,12 @@ impl eframe::App for App {
         }
         self.ensure_backend(ctx);
         self.sync_theme(ctx);
+        // The OS can maximize/restore on its own (Win+Up, snap, taskbar), and
+        // a maximized start can leave our flag stale. Mirror the real state so
+        // the titlebar control always toggles the other way.
+        if let Some(maximized) = ctx.input(|i| i.viewport().maximized) {
+            self.ui.maximized = maximized;
+        }
         self.drain_events();
         self.ui.prune_toasts();
         self.ui.prune_clip_toasts();
@@ -736,7 +753,7 @@ impl App {
         }
         let p = ui::widgets::pal();
         let screen = ctx.content_rect();
-        let closed = egui::Area::new(egui::Id::new("speed-pop-overlay"))
+        let closed = egui::Area::new(egui::Id::unique("speed-pop-overlay"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
@@ -752,15 +769,15 @@ impl App {
 
         // `globalSpeedLimitEnabled` in the composable: the toggle only reads as
         // on when a positive cap is stored, matching the rail's label.
-        let mut en = self.ui.settings.global_speed_limit_enabled.unwrap_or(false)
+        let en = self.ui.settings.global_speed_limit_enabled.unwrap_or(false)
             && self.ui.settings.max_download_speed > 0;
         let mut input = self.ui.speed_input.clone();
-        let mut unit = self.ui.speed_unit;
+        let unit = self.ui.speed_unit;
         let title = self.ui.t("Speed Limit");
         let mut action: Option<SpeedAction> = None;
 
         let pos = egui::pos2(self.ui.speed_pop_pos.x, self.ui.speed_pop_pos.y - 8.0);
-        egui::Area::new(egui::Id::new("speed-pop"))
+        egui::Area::new(egui::Id::unique("speed-pop"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .pivot(egui::Align2::LEFT_BOTTOM)
@@ -789,7 +806,7 @@ impl App {
                                 }
                                 let field = egui::TextEdit::singleline(&mut input)
                                     .desired_width(54.0)
-                                    .horizontal_align(egui::Align::Center)
+                                    .align(egui::Align2::CENTER_TOP)
                                     .margin(egui::Margin::symmetric(4, 9));
                                 let resp = ui.add(field);
                                 if resp.changed() {
@@ -1207,7 +1224,7 @@ fn draw_toasts(ctx: &egui::Context, toasts: &[state::Toast], lang: &str) {
             (galley, h)
         })
         .collect();
-    egui::Area::new(egui::Id::new("toasts"))
+    egui::Area::new(egui::Id::unique("toasts"))
         // Newest toast is pushed last and sits at the bottom of the stack.
         // `.toast-container { bottom: 142px; padding: 16px }` + the last card's
         // `margin-bottom: 8px` → the stack's bottom edge is 166px up.

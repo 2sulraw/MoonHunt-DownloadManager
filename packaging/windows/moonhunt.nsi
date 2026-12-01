@@ -1,4 +1,4 @@
-; MoonHunt 0.0.7 Windows installer (NSIS, perMachine)
+; MoonHunt 0.0.8 Windows installer (NSIS, perMachine)
 ; Mirrors the old Tauri 0.0.6 NSIS install: same product dir, same id,
 ; and it runs the previous uninstaller before laying down the new files.
 
@@ -6,7 +6,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !define APP_NAME "MoonHunt"
-!define APP_VERSION "0.0.7"
+!define APP_VERSION "0.0.8"
 !define APP_EXE "moonhunt.exe"
 !define SIDECAR "aria2c-x86_64-pc-windows-msvc.exe"
 !define ROOT "D:\MoonHunt-Rust"
@@ -19,7 +19,7 @@ InstallDirRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MoonH
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 
-VIProductVersion "0.0.7.0"
+VIProductVersion "0.0.8.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"

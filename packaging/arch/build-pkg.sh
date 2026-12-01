@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VER=0.0.7
+VER=0.0.8
 REL=1
 BIN=/home/werlos/moonhunt-src/target/release/moonhunt
 ARIA=/mnt/d/MoonHunt/src-tauri/binaries/aria2c-x86_64-unknown-linux-gnu

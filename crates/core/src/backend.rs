@@ -81,6 +81,15 @@ pub fn spawn_poller(app: AppHandle) {
             // already reported. (bytes, frozen_at, reported)
             let mut stall_state: std::collections::HashMap<String, (u64, Option<std::time::Instant>, bool)> = std::collections::HashMap::new();
             let mut poll_tick: u32 = 0;
+            // Gids that were active/waiting on the previous tick. Used to
+            // detect a download leaving the live set so the stopped history
+            // can be refreshed immediately instead of waiting up to 5s — that
+            // gap made a just-failed/completed row blink out of the list.
+            let mut prev_active: std::collections::HashSet<String> = std::collections::HashSet::new();
+            // Gids whose terminal error detail has already been logged, so a
+            // row that lives on in aria2's stopped history isn't re-logged on
+            // every snapshot change.
+            let mut logged_terminal: std::collections::HashSet<String> = std::collections::HashSet::new();
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
                 poll_tick = poll_tick.wrapping_add(1);
@@ -104,6 +113,7 @@ pub fn spawn_poller(app: AppHandle) {
                     Ok(c) => c,
                     Err(_) => continue,
                 };
+                let mut fetched_stopped = include_stopped;
                 let result = rt.block_on(async {
                     let (active, waiting) = futures_util::future::join(
                         client.tell_active(),
@@ -112,12 +122,31 @@ pub fn spawn_poller(app: AppHandle) {
                     let mut all = Vec::new();
                     if let Ok(a) = active { all.extend(a); }
                     if let Ok(w) = waiting { all.extend(w); }
-                    if include_stopped {
+                    // If a task we saw running last tick is gone from the
+                    // active/waiting set it just finished or failed. Pull the
+                    // stopped history on *this* tick so the row keeps its
+                    // terminal state instead of disappearing until the next
+                    // scheduled stopped poll.
+                    if !fetched_stopped {
+                        let now_live: std::collections::HashSet<&str> = all
+                            .iter()
+                            .filter_map(|i| i.get("gid").and_then(|v| v.as_str()))
+                            .collect();
+                        if prev_active.iter().any(|g| !now_live.contains(g.as_str())) {
+                            fetched_stopped = true;
+                        }
+                    }
+                    if fetched_stopped {
                         if let Ok(s) = client.tell_stopped(0, 1000).await {
                             all.extend(s.clone());
                             last_stopped = s;
                         }
                     }
+                    prev_active = all
+                        .iter()
+                        .filter(|i| matches!(i.get("status").and_then(|s| s.as_str()), Some("active") | Some("waiting")))
+                        .filter_map(|i| i.get("gid").and_then(|v| v.as_str()).map(str::to_owned))
+                        .collect();
                     all
                 });
 
@@ -587,7 +616,7 @@ pub fn spawn_poller(app: AppHandle) {
                 // Stopped history is only polled every few seconds, but the
                 // active-only snapshots between those polls must not make
                 // failed/completed rows disappear from the UI.
-                if !include_stopped {
+                if !fetched_stopped {
                     let mut live_gids = std::collections::HashSet::new();
                     for item in &ui_result {
                         if let Some(gid) = item.get("gid").and_then(|v| v.as_str()) {
@@ -715,7 +744,12 @@ pub fn spawn_poller(app: AppHandle) {
                 let json = serde_json::to_string(&ui_result).unwrap_or_default();
                 if json != last_json {
                     last_json = json;
-                    // Log error details for failed downloads
+                    // Log error details for failed downloads. Only rows from
+                    // aria2's live snapshot carry `files`; the DB history rows
+                    // merged below do not, and used to be re-logged on every
+                    // snapshot change (one error event per failed history row
+                    // per poll, bloating the DB). `logged_terminal` logs each
+                    // live gid exactly once.
                     for item in &ui_result {
                         if let Some(status) = item.get("status").and_then(|s| s.as_str()) {
                             if status == "error" || status == "removed" {
@@ -723,20 +757,22 @@ pub fn spawn_poller(app: AppHandle) {
                                 let code = item.get("errorCode").and_then(|e| e.as_str()).unwrap_or("?");
                                 let msg = item.get("errorMessage").and_then(|e| e.as_str()).unwrap_or("?");
                                 let files = item.get("files").and_then(|f| f.as_array());
-                                let total_len = item.get("totalLength").and_then(|t| t.as_str()).unwrap_or("0");
-                                let completed = item.get("completedLength").and_then(|c| c.as_str()).unwrap_or("0");
-                                println!("[aria2] Download {} failed: status={}, code={}, msg={}, completed={}/{}", gid, status, code, msg, completed, total_len);
-                                crate::db::insert_download_event(gid, "error", &format!("[error {}] {}", code, msg));
-                                if let Some(files) = files {
-                                    for f in files {
-                                        if let Some(path) = f.get("path").and_then(|p| p.as_str()) {
-                                            println!("[aria2]   file: {}", path);
-                                        }
-                                        if let Some(uris) = f.get("uris").and_then(|u| u.as_array()) {
-                                            for u in uris {
-                                                let uri = u.get("uri").and_then(|v| v.as_str()).unwrap_or("?");
-                                                let s = u.get("status").and_then(|v| v.as_str()).unwrap_or("?");
-                                                println!("[aria2]   uri: {} status={}", uri, s);
+                                if files.is_some() && logged_terminal.insert(gid.to_string()) {
+                                    let total_len = item.get("totalLength").and_then(|t| t.as_str()).unwrap_or("0");
+                                    let completed = item.get("completedLength").and_then(|c| c.as_str()).unwrap_or("0");
+                                    println!("[aria2] Download {} failed: status={}, code={}, msg={}, completed={}/{}", gid, status, code, msg, completed, total_len);
+                                    crate::db::insert_download_event(gid, "error", &format!("[error {}] {}", code, msg));
+                                    if let Some(files) = files {
+                                        for f in files {
+                                            if let Some(path) = f.get("path").and_then(|p| p.as_str()) {
+                                                println!("[aria2]   file: {}", path);
+                                            }
+                                            if let Some(uris) = f.get("uris").and_then(|u| u.as_array()) {
+                                                for u in uris {
+                                                    let uri = u.get("uri").and_then(|v| v.as_str()).unwrap_or("?");
+                                                    let s = u.get("status").and_then(|v| v.as_str()).unwrap_or("?");
+                                                    println!("[aria2]   uri: {} status={}", uri, s);
+                                                }
                                             }
                                         }
                                     }

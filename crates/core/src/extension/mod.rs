@@ -246,6 +246,205 @@ fn request_has_valid_token(request: &str, settings: &ExtensionSettings) -> bool 
     false
 }
 
+// ─── Download list + control (popup) ─────────────────────────────
+// The extension popup polls `GET /downloads` for live progress and sends
+// `POST /downloads/control` ({gid, action: pause|resume|stop}) to drive the
+// downloads it forwarded to the app.
+
+fn http_runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| tokio::runtime::Runtime::new().expect("failed to build tokio runtime"))
+}
+
+fn write_json(stream: &mut std::net::TcpStream, status_line: &str, body: &str) {
+    use std::io::Write as _;
+    let response = format!(
+        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-MoonHunt-Token, Authorization\r\nContent-Length: {}\r\n\r\n{}",
+        status_line,
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(response.as_bytes());
+}
+
+/// Slice the request body out using Content-Length when present.
+fn extract_http_body(request: &str) -> Option<&str> {
+    let body_start = request.find("\r\n\r\n")?;
+    let headers_part = &request[..body_start];
+    let mut content_length: Option<usize> = None;
+    for line in headers_part.lines() {
+        let lower = line.to_lowercase();
+        if let Some(idx) = lower.find("content-length:") {
+            if let Ok(v) = line[idx + "content-length:".len()..].trim().parse::<usize>() {
+                content_length = Some(v);
+                break;
+            }
+        }
+    }
+    let raw = &request[body_start + 4..];
+    Some(match content_length {
+        Some(len) => &raw[..raw.len().min(len)],
+        None => raw,
+    })
+}
+
+fn aria2_u64(value: Option<&serde_json::Value>) -> u64 {
+    value
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .or_else(|| v.as_u64())
+        })
+        .unwrap_or(0)
+}
+
+fn is_yt_download(app: &crate::ctx::AppHandle, gid: &str) -> bool {
+    let state = app.state();
+    let active = state
+        .active_yt_downloads
+        .lock()
+        .map(|m| m.contains_key(gid))
+        .unwrap_or(false);
+    let paused = state
+        .paused_yt_downloads
+        .lock()
+        .map(|s| s.contains(gid))
+        .unwrap_or(false);
+    active || paused
+}
+
+/// Snapshot every download aria2 knows about, shaped for the popup.
+fn list_downloads_json(app: crate::ctx::AppHandle) -> Result<String, String> {
+    http_runtime().block_on(async move {
+        let client = crate::aria2::Aria2Client::new()?;
+        let (active, waiting, stopped) = futures_util::future::join3(
+            client.tell_active(),
+            client.tell_waiting(0, 200),
+            client.tell_stopped(0, 300),
+        )
+        .await;
+        let cancelled: HashSet<String> = cancelled_gids().into_iter().collect();
+        let mut out: Vec<serde_json::Value> = Vec::new();
+        for item in active?.into_iter().chain(waiting?).chain(stopped?) {
+            let Some(gid) = item.get("gid").and_then(|g| g.as_str()) else {
+                continue;
+            };
+            if cancelled.contains(gid) {
+                continue;
+            }
+            let status_raw = item
+                .get("status")
+                .and_then(|s| s.as_str())
+                .unwrap_or("unknown")
+                .to_ascii_lowercase();
+            let status = match status_raw.as_str() {
+                "removed" => "cancelled",
+                "stopped" => "complete",
+                other => other,
+            };
+
+            let mut total = aria2_u64(item.get("totalLength"));
+            let mut completed = aria2_u64(item.get("completedLength"));
+            if total == 0 {
+                // aria2 reports 0/0 for paused downloads — the DB row keeps the
+                // real sizes, so a paused progress bar doesn't reset to empty.
+                if let Ok(Some(row)) = crate::db::get_download_by_gid(app.clone(), gid.to_string()) {
+                    total = row.get("size_bytes").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if completed == 0 && total > 0 {
+                        let pct = row
+                            .get("progress")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0)
+                            .clamp(0, 100);
+                        completed = total * pct as u64 / 100;
+                    }
+                }
+            }
+            let speed = aria2_u64(item.get("downloadSpeed"));
+
+            let file = item
+                .get("files")
+                .and_then(|f| f.as_array())
+                .and_then(|a| a.first());
+            let path = file
+                .and_then(|f| f.get("path"))
+                .and_then(|p| p.as_str())
+                .unwrap_or("");
+            let filename = path
+                .rsplit(|c| c == '/' || c == '\\')
+                .find(|s| !s.is_empty())
+                .unwrap_or(gid);
+            let url = file
+                .and_then(|f| f.get("uris"))
+                .and_then(|u| u.as_array())
+                .and_then(|a| a.first())
+                .and_then(|u| u.get("uri"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+
+            let progress = if status == "complete" {
+                100
+            } else if total > 0 {
+                completed.saturating_mul(100) / total
+            } else {
+                0
+            };
+
+            out.push(json!({
+                "gid": gid,
+                "url": url,
+                "filename": filename,
+                "status": status,
+                "progress": progress.min(100),
+                "total": total,
+                "completed": completed,
+                "speed": speed,
+                "path": path,
+                "errorMessage": item.get("errorMessage").and_then(|v| v.as_str()).unwrap_or(""),
+            }));
+        }
+        serde_json::to_string(&out).map_err(|e| e.to_string())
+    })
+}
+
+fn control_download(app: &crate::ctx::AppHandle, gid: String, action: String) -> Result<String, String> {
+    match action.as_str() {
+        "pause" | "resume" | "stop" => {}
+        other => return Err(format!("unknown action '{}'", other)),
+    }
+    let rt = http_runtime();
+
+    let via_yt = |gid: &str| -> Result<String, String> {
+        match action.as_str() {
+            "pause" => crate::ytdlp::pause_yt_download(app.clone(), gid.to_string()),
+            "resume" => rt.block_on(crate::ytdlp::resume_yt_download(app.clone(), gid.to_string())),
+            _ => crate::ytdlp::cancel_yt_download(app.clone(), gid.to_string())
+                .map(|_| gid.to_string()),
+        }
+    };
+
+    if is_yt_download(app, &gid) {
+        return via_yt(&gid);
+    }
+
+    let aria2_result = rt.block_on(async {
+        match action.as_str() {
+            "pause" => crate::aria2::pause_download(gid.clone()).await,
+            "resume" => crate::aria2::resume_download(gid.clone()).await,
+            _ => crate::aria2::remove_download(app.clone(), gid.clone()).await,
+        }
+    });
+    if aria2_result.is_ok() {
+        return aria2_result;
+    }
+    // Not an aria2 task (or aria2 is down) — give the yt-dlp side a shot and
+    // fall back to the original aria2 error when that fails too.
+    if let Ok(msg) = via_yt(&gid) {
+        return Ok(msg);
+    }
+    aria2_result
+}
+
 // Start the HTTP server for extension communication
 
 pub fn start_http_server(
@@ -362,6 +561,54 @@ pub fn start_http_server(
                                 body
                             );
                             let _ = stream.write_all(response.as_bytes());
+                        } else if request.starts_with("GET /downloads") {
+                            let ext_settings = extension_settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                            if !request_has_valid_token(&request, &ext_settings) {
+                                write_json(&mut stream, "401 Unauthorized", "");
+                            } else {
+                                match list_downloads_json(app_handle.clone()) {
+                                    Ok(body) => write_json(&mut stream, "200 OK", &body),
+                                    Err(e) => write_json(
+                                        &mut stream,
+                                        "500 Internal Server Error",
+                                        &json!({ "error": e }).to_string(),
+                                    ),
+                                }
+                            }
+                        } else if request.contains("POST /downloads/control") {
+                            let ext_settings = extension_settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                            if !request_has_valid_token(&request, &ext_settings) {
+                                write_json(&mut stream, "401 Unauthorized", "");
+                            } else if let Some(body) = extract_http_body(&request) {
+                                #[derive(serde::Deserialize)]
+                                struct ControlPayload {
+                                    gid: String,
+                                    action: String,
+                                }
+                                match serde_json::from_str::<ControlPayload>(body.trim()) {
+                                    Ok(payload) => {
+                                        match control_download(&app_handle, payload.gid, payload.action) {
+                                            Ok(msg) => write_json(
+                                                &mut stream,
+                                                "200 OK",
+                                                &json!({ "ok": true, "message": msg }).to_string(),
+                                            ),
+                                            Err(e) => write_json(
+                                                &mut stream,
+                                                "500 Internal Server Error",
+                                                &json!({ "error": e }).to_string(),
+                                            ),
+                                        }
+                                    }
+                                    Err(e) => write_json(
+                                        &mut stream,
+                                        "400 Bad Request",
+                                        &json!({ "error": e.to_string() }).to_string(),
+                                    ),
+                                }
+                            } else {
+                                write_json(&mut stream, "400 Bad Request", &json!({ "error": "missing body" }).to_string());
+                            }
                         } else if request.contains("POST /download") {
                             let ext_settings = extension_settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
                             if !request_has_valid_token(&request, &ext_settings) {

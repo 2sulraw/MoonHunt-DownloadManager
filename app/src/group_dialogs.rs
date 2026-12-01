@@ -178,7 +178,7 @@ fn header(
             pos2(close.min.x - 6.0 - 14.0, close.center().y),
             vec2(28.0, 28.0),
         );
-        let rr = ui.interact(tune, egui::Id::new("grp-options"), Sense::click());
+        let rr = ui.interact(tune, egui::Id::unique("grp-options"), Sense::click());
         // `.group-options-toggle.active { color: accent-strong; background: accent .1 }`
         if open {
             painter.rect_filled(tune, CornerRadius::same(7), mk::blend(p.bg_card, p.accent, 0.10));
@@ -187,7 +187,7 @@ fn header(
         }
         // The CSS rotates the glyph -90° while the section is hidden.
         let angle = ui.ctx().animate_value_with_time(
-            egui::Id::new("grp-options-rot"),
+            egui::Id::unique("grp-options-rot"),
             if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 },
             0.2,
         );
@@ -203,7 +203,7 @@ fn header(
             opt_clicked = Some(!open);
         }
     }
-    let crr = ui.interact(close, egui::Id::new("grp-close"), Sense::click());
+    let crr = ui.interact(close, egui::Id::unique("grp-close"), Sense::click());
     if crr.hovered() {
         painter.rect_filled(close, CornerRadius::same(7), mk::blend(p.bg_card, p.status_error, 0.10));
     }
@@ -322,7 +322,7 @@ fn text_input(
     let line_h = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
     let text_y = rect.min.y + ((rect.height() - line_h) * 0.5).max(0.0);
     let text_rect = Rect::from_min_size(pos2(rect.min.x, text_y), vec2(rect.width(), line_h));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect).id(id), |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect).scope_id(id), |ui| {
         ui.add(
             egui::TextEdit::singleline(value)
                 .desired_width(text_rect.width())
@@ -382,10 +382,10 @@ fn swatches(ui: &mut Ui, p: &Palette, rect: Rect, selected: usize) -> Option<usi
             rect.min.y + (i / per_row) as f32 * (D + GAP) + D * 0.5,
         );
         let hit = Rect::from_center_size(center, vec2(D, D)).expand(3.0);
-        let rr = ui.interact(hit, egui::Id::new("grp-swatch").with(i), Sense::click());
+        let rr = ui.interact(hit, egui::Id::unique("grp-swatch").with(i), Sense::click());
         let chosen = i == selected;
         let hover = ui.ctx().animate_value_with_time(
-            egui::Id::new("grp-swatch-h").with(i),
+            egui::Id::unique("grp-swatch-h").with(i),
             if rr.hovered() { 1.0 } else { 0.0 },
             0.15,
         );
@@ -414,9 +414,9 @@ fn swatches(ui: &mut Ui, p: &Palette, rect: Rect, selected: usize) -> Option<usi
 /// `.group-downloads-btn.nd-btn-secondary`: full-width row, icon + label and a
 /// right-aligned member count pill.
 fn downloads_button(ui: &mut Ui, p: &Palette, rect: Rect, count: usize, lang: &str) -> bool {
-    let rr = ui.interact(rect, egui::Id::new("grp-dlbtn"), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique("grp-dlbtn"), Sense::click());
     let t = ui.ctx().animate_value_with_time(
-        egui::Id::new("grp-dlbtn-t"),
+        egui::Id::unique("grp-dlbtn-t"),
         if rr.hovered() { 1.0 } else { 0.0 },
         0.12,
     );
@@ -470,10 +470,10 @@ fn downloads_button(ui: &mut Ui, p: &Palette, rect: Rect, count: usize, lang: &s
 
 /// `.speed-toggle`: 36×20 pill, 14px knob sliding 16px on accent.
 fn speed_toggle(ui: &mut Ui, p: &Palette, rect: Rect, on: bool, id: &str) -> bool {
-    let rr = ui.interact(rect, egui::Id::new(id), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(id), Sense::click());
     let t = ui
         .ctx()
-        .animate_value_with_time(egui::Id::new(id).with("t"), if on { 1.0 } else { 0.0 }, 0.25);
+        .animate_value_with_time(egui::Id::unique(id).with("t"), if on { 1.0 } else { 0.0 }, 0.25);
     let painter = ui.painter();
     painter.rect_filled(
         rect,
@@ -550,7 +550,7 @@ fn stepper(
             pos2(strip.min.x + i as f32 * 92.0, strip.min.y),
             vec2(36.0, strip.height()),
         );
-        let rr = ui.interact(r, egui::Id::new(id).with(("step", i)), Sense::click());
+        let rr = ui.interact(r, egui::Id::unique(id).with(("step", i)), Sense::click());
         // `.stepper button` sits under the strip's radius: only its outer
         // corners are rounded.
         let corner = if i == 0 {
@@ -608,19 +608,19 @@ fn stepper(
         Stroke::new(1.0, p.border_strong),
     );
     let font = FontId::new(13.0, egui::FontFamily::default());
-    let tid = egui::Id::new(id).with("text");
+    let tid = egui::Id::unique(id).with("text");
     let focused = ui.ctx().memory(|m| m.has_focus(tid));
     let line_h = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
     let text_rect = Rect::from_min_size(
         pos2(input.min.x + 4.0, input.center().y - line_h * 0.5),
         vec2(input.width() - 8.0, line_h),
     );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect).id(tid), |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect).scope_id(tid), |ui| {
         ui.add(
             egui::TextEdit::singleline(text)
                 .desired_width(text_rect.width())
                 .font(font)
-                .horizontal_align(egui::Align::Center)
+                .align(egui::Align2::CENTER_TOP)
                 .text_color(p.text)
                 .frame(egui::Frame::NONE),
         );
@@ -647,7 +647,7 @@ fn dropdown(
     style: DdStyle,
 ) -> Option<usize> {
     let is_open = open.as_deref() == Some(id);
-    let rr = ui.interact(rect, egui::Id::new(id).with("trg"), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(id).with("trg"), Sense::click());
     let painter = ui.painter();
     if style.transparent {
         if rr.hovered() || is_open {
@@ -735,7 +735,7 @@ fn dropdown(
     let h = 8.0 + item_h * options.len() as f32;
     let pop = Rect::from_min_size(pos2(x, rect.max.y + 4.0), vec2(w, h));
     let mut picked = None;
-    egui::Area::new(egui::Id::new(id).with("pop"))
+    egui::Area::new(egui::Id::unique(id).with("pop"))
         .order(egui::Order::Foreground)
         .fixed_pos(pop.min)
         .show(ui.ctx(), |ui| {
@@ -754,7 +754,7 @@ fn dropdown(
                 );
                 let irr = ui.interact(
                     r,
-                    egui::Id::new(id).with(("opt", i)),
+                    egui::Id::unique(id).with(("opt", i)),
                     Sense::click(),
                 );
                 let active = i == current;
@@ -898,7 +898,7 @@ fn form(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx, edit: bool) {
     } else {
         0
     };
-    let mut members = if edit {
+    let members = if edit {
         state.g_edit_members.clone()
     } else {
         state.g_create_members.clone()
@@ -915,7 +915,7 @@ fn form(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx, edit: bool) {
     // dismisses the dialog.
     {
         let mut outside = false;
-        egui::Area::new(egui::Id::new("grp-overlay").with(edit))
+        egui::Area::new(egui::Id::unique("grp-overlay").with(edit))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
@@ -934,7 +934,7 @@ fn form(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx, edit: bool) {
         }
     }
 
-    egui::Area::new(egui::Id::new("grp-modal").with(edit))
+    egui::Area::new(egui::Id::unique("grp-modal").with(edit))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -964,9 +964,6 @@ fn form(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx, edit: bool) {
                     }
 
                     // ── Body (`.nd-body`: 12/16/8 padding, 12px section gap) ──
-                    let s = &mut ui.spacing_mut().scroll;
-                    s.bar_width = 4.0;
-                    s.floating = false;
                     egui::ScrollArea::vertical()
                         .id_salt(("grp-body", edit))
                         .auto_shrink([false, true])
@@ -988,7 +985,7 @@ fn form(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx, edit: bool) {
                             text_input(
                                 ui,
                                 &p,
-                                egui::Id::new(if edit { "grp-name-e" } else { "grp-name-c" }),
+                                egui::Id::unique(if edit { "grp-name-e" } else { "grp-name-c" }),
                                 name_rect,
                                 &mut name,
                                 if edit { state.t("Group name...") } else { state.t("Group name placeholder") },
@@ -1141,7 +1138,7 @@ fn form(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx, edit: bool) {
                                     text_input(
                                         ui,
                                         &p,
-                                        egui::Id::new(if edit { "grp-dlv-e" } else { "grp-dlv-c" }),
+                                        egui::Id::unique(if edit { "grp-dlv-e" } else { "grp-dlv-c" }),
                                         input_rect,
                                         &mut dl_value_text,
                                         "e.g. 1",
@@ -1528,7 +1525,7 @@ fn downloads_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
 
     {
         let mut outside = false;
-        egui::Area::new(egui::Id::new("grp-dl-overlay"))
+        egui::Area::new(egui::Id::unique("grp-dl-overlay"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
@@ -1546,7 +1543,7 @@ fn downloads_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
         }
     }
 
-    egui::Area::new(egui::Id::new("grp-dl-modal"))
+    egui::Area::new(egui::Id::unique("grp-dl-modal"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
@@ -1600,7 +1597,7 @@ fn downloads_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                         pos2(h_rect.max.x - PAD - 14.0, h_rect.min.y + 12.0 + 18.0),
                         vec2(28.0, 28.0),
                     );
-                    let crr = ui.interact(close, egui::Id::new("grp-dl-close"), Sense::click());
+                    let crr = ui.interact(close, egui::Id::unique("grp-dl-close"), Sense::click());
                     if crr.hovered() {
                         ui.painter().rect_filled(
                             close,
@@ -1644,7 +1641,7 @@ fn downloads_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                     text_input(
                         ui,
                         &p,
-                        egui::Id::new("grp-dl-url"),
+                        egui::Id::unique("grp-dl-url"),
                         input_rect,
                         &mut url,
                         state.t("Paste download URL..."),
@@ -1657,7 +1654,7 @@ fn downloads_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                         vec2(btn_w, irow.height()),
                     );
                     let enabled = !url.trim().is_empty();
-                    let arr = ui.interact(add_rect, egui::Id::new("grp-dl-add"), Sense::click());
+                    let arr = ui.interact(add_rect, egui::Id::unique("grp-dl-add"), Sense::click());
                     ui.painter().rect_filled(
                         add_rect,
                         CornerRadius::same(8),
@@ -1695,9 +1692,6 @@ fn downloads_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                     ui.add_space(12.0);
 
                     // `.nd-member-list { gap: 2px; max-height: 240px }`
-                    let s = &mut ui.spacing_mut().scroll;
-                    s.bar_width = 4.0;
-                    s.floating = false;
                     egui::ScrollArea::vertical()
                         .id_salt("grp-dl-members")
                         .auto_shrink([false, true])
@@ -1729,7 +1723,7 @@ fn downloads_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 );
                                 let rr = ui.interact(
                                     r,
-                                    egui::Id::new("grp-dl-row").with(i),
+                                    egui::Id::unique("grp-dl-row").with(i),
                                     Sense::hover(),
                                 );
                                 if rr.hovered() {
@@ -1745,7 +1739,7 @@ fn downloads_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 );
                                 let rmr = ui.interact(
                                     rm,
-                                    egui::Id::new("grp-dl-rm").with(i),
+                                    egui::Id::unique("grp-dl-rm").with(i),
                                     Sense::click(),
                                 );
                                 let text_w = rm.min.x - 10.0 - (r.min.x + 10.0);

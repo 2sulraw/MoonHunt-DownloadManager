@@ -12,7 +12,7 @@ use crate::ui::tokens::{spacing, typography, Mode, RADIUS_CARD, RADIUS_CONTROL};
 pub fn install_fonts(ctx: &egui::Context) {
     // `apply` runs again on every theme/accent flip; the font data must not be
     // rebuilt each time.
-    let done = egui::Id::new("moonkit-fonts-installed");
+    let done = egui::Id::unique("moonkit-fonts-installed");
     if ctx.data(|d| d.get_temp::<bool>(done).unwrap_or(false)) {
         return;
     }
@@ -25,7 +25,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 /// locale, or the language cards); it re-installs the fonts once, which costs
 /// one frame of relayout.
 pub fn install_cjk_fonts(ctx: &egui::Context) {
-    let done = egui::Id::new("moonkit-cjk-installed");
+    let done = egui::Id::unique("moonkit-cjk-installed");
     if ctx.data(|d| d.get_temp::<bool>(done).unwrap_or(false)) {
         return;
     }
@@ -65,7 +65,7 @@ pub fn install_cjk_fonts(ctx: &egui::Context) {
 /// Drop the CJK fonts again so the ~25 MB is not held after leaving the screen
 /// that needed them. No-op when they were never installed.
 pub fn release_cjk_fonts(ctx: &egui::Context) {
-    let done = egui::Id::new("moonkit-cjk-installed");
+    let done = egui::Id::unique("moonkit-cjk-installed");
     if !ctx.data(|d| d.get_temp::<bool>(done).unwrap_or(false)) {
         return;
     }
@@ -147,16 +147,24 @@ pub fn apply(ctx: &egui::Context, mode: Mode) {
     style.spacing.combo_width = 140.0;
     style.interaction.tooltip_delay = 0.25;
 
-    // `::-webkit-scrollbar`: width 4px, thumb radius 2 in `--accent`, track
-    // effectively invisible. Solid (non-floating) so the content width is
-    // reduced by the 4px bar column exactly like the WebView layout.
+    // `::-webkit-scrollbar`: 4px accent thumb, transparent track. The bar
+    // rests at 4px and bulges to 10px when the pointer nears it, so it is easy
+    // to grab. `floating_allocated_width` keeps the 4px content gutter, so the
+    // layout matches the WebView exactly.
     let sc = &mut style.spacing.scroll;
-    sc.floating = false;
-    sc.bar_width = 4.0;
+    sc.floating = true;
+    sc.foreground_color = true;
+    sc.floating_width = 4.0;
+    sc.bar_width = 10.0;
+    sc.floating_allocated_width = 4.0;
     sc.bar_inner_margin = 0.0;
     sc.bar_outer_margin = 0.0;
     sc.dormant_handle_opacity = 1.0;
+    sc.active_handle_opacity = 1.0;
     sc.interact_handle_opacity = 1.0;
+    sc.dormant_background_opacity = 0.0;
+    sc.active_background_opacity = 0.0;
+    sc.interact_background_opacity = 0.0;
 
     ctx.set_global_style(style);
 }

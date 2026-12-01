@@ -1,4 +1,4 @@
-﻿//! Settings screen — pixel port of `SettingsPage.vue`: 240px `--bg-card`
+//! Settings screen — pixel port of `SettingsPage.vue`: 240px `--bg-card`
 //! sidebar (title, icon nav, Save/Reset footer), 24/32-padded content with
 //! 18/700 section titles, uppercase 12/600 field labels, 11px hints, diamond
 //! section dividers, toggle/stepper/seg/language-card controls at old metrics.
@@ -127,7 +127,7 @@ fn settings_sidebar(ui: &mut egui::Ui, state: &mut UiState, ctx: &Ctx, sb: Rect)
         );
         let total = CATEGORIES.len() as f32 * 42.0 - 2.0;
         let max_scroll = (total - nav.height()).max(0.0);
-        let nav_id = egui::Id::new("settings-nav-scroll");
+        let nav_id = egui::Id::unique("settings-nav-scroll");
         let mut scroll = ui.data(|d| d.get_temp::<f32>(nav_id).unwrap_or(0.0));
         if ui.rect_contains_pointer(nav) {
             let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -410,7 +410,7 @@ fn general_section(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                 let active = state.settings.language == *code;
                 let hov = ui.ctx().pointer_interact_pos().is_some_and(|m| r.contains(m));
                 let anim = ui.ctx().animate_value_with_time(
-                    egui::Id::new("lang-card").with(*code),
+                    egui::Id::unique("lang-card").with(*code),
                     if active { 1.0 } else if hov { 0.35 } else { 0.0 },
                     0.12,
                 );
@@ -610,7 +610,7 @@ fn nd_field(
 ) -> Option<&'static str> {
     let p = mk::pal();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
-    let fid = egui::Id::new(("ndf", salt));
+    let fid = egui::Id::unique(("ndf", salt));
     let focused = editable && ui.ctx().memory(|m| m.has_focus(fid));
     let hovered = ui.rect_contains_pointer(rect);
     let fill = if focused {
@@ -783,7 +783,7 @@ fn stepper(ui: &mut egui::Ui, salt: &str, value: &mut i32, min: i32, max: i32) -
         let at_limit = if delta < 0 { *value <= min } else { *value >= max };
         let rr = ui.interact(
             b,
-            egui::Id::new(("stp", salt, delta)),
+            egui::Id::unique(("stp", salt, delta)),
             Sense::click(),
         );
         if rr.hovered() && !at_limit {
@@ -816,7 +816,7 @@ fn stepper(ui: &mut egui::Ui, salt: &str, value: &mut i32, min: i32, max: i32) -
     let text_y = cell.min.y + ((cell.height() - line_h) * 0.5).max(0.0);
     let text_rect = Rect::from_min_size(pos2(cell.min.x, text_y), vec2(56.0, line_h));
     let mut text = value.to_string();
-    let vid = egui::Id::new(("stp-val", salt));
+    let vid = egui::Id::unique(("stp-val", salt));
     ui.scope_builder(
         egui::UiBuilder::new().max_rect(text_rect).scope_id(vid),
         |ui| {
@@ -825,7 +825,7 @@ fn stepper(ui: &mut egui::Ui, salt: &str, value: &mut i32, min: i32, max: i32) -
                     .desired_width(56.0)
                     .font(font.clone())
                     .text_color(p.text)
-                    .horizontal_align(Align::Center)
+                    .align(egui::Align2::CENTER_TOP)
                     .frame(egui::Frame::NONE),
             );
         },
@@ -852,7 +852,7 @@ fn unit_switch(ui: &mut egui::Ui, salt: &str, sel: &mut usize) {
             pos2(rect.min.x + 44.0 * i as f32, rect.min.y),
             vec2(44.0, 38.0),
         );
-        let rr = ui.interact(cell, egui::Id::new(("unit", salt, i)), Sense::click());
+        let rr = ui.interact(cell, egui::Id::unique(("unit", salt, i)), Sense::click());
         let active = *sel == i;
         if active {
             ui.painter()
@@ -1494,7 +1494,7 @@ fn unit_dropdown(ui: &mut egui::Ui, salt: &str, sel: &mut usize) {
     let p = mk::pal();
     let units = ["KB", "MB", "GB"];
     let (rect, _) = ui.allocate_exact_size(vec2(72.0, 36.0), Sense::hover());
-    let open = ui.data(|d| d.get_temp::<bool>(egui::Id::new(("udd", salt)))).unwrap_or(false);
+    let open = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(("udd", salt)))).unwrap_or(false);
     ui.painter().rect_filled(rect, CornerRadius::same(8), p.hover_veil);
     ui.painter().rect_stroke(
         rect,
@@ -1516,13 +1516,13 @@ fn unit_dropdown(ui: &mut egui::Ui, salt: &str, sel: &mut usize) {
         18.0,
         p.text_dim,
     );
-    let rr = ui.interact(rect, egui::Id::new(("udd-trg", salt)), Sense::click());
+    let rr = ui.interact(rect, egui::Id::unique(("udd-trg", salt)), Sense::click());
     if rr.clicked() {
-        ui.data_mut(|d| d.insert_temp(egui::Id::new(("udd", salt)), !open));
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("udd", salt)), !open));
     }
     if open {
         let mut picked: Option<usize> = None;
-        egui::Area::new(egui::Id::new(("udd-pop", salt)))
+        egui::Area::new(egui::Id::unique(("udd-pop", salt)))
             .order(egui::Order::Foreground)
             .fixed_pos([rect.min.x, rect.max.y + 4.0])
             .show(ui.ctx(), |ui| {
@@ -1539,7 +1539,7 @@ fn unit_dropdown(ui: &mut egui::Ui, salt: &str, sel: &mut usize) {
                                 ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
                             let ir = ui.interact(
                                 r,
-                                egui::Id::new(("udd-opt", salt, i)),
+                                egui::Id::unique(("udd-opt", salt, i)),
                                 Sense::click(),
                             );
                             let active = *sel == i;
@@ -1569,7 +1569,7 @@ fn unit_dropdown(ui: &mut egui::Ui, salt: &str, sel: &mut usize) {
             });
         if let Some(i) = picked {
             *sel = i;
-            ui.data_mut(|d| d.insert_temp(egui::Id::new(("udd", salt)), false));
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(("udd", salt)), false));
         } else if ui.input(|i| i.pointer.any_pressed()) {
             // Outside click closes (CustomDropdown `handleClickOutside`); the
             // popup occupies a deterministic rect below the trigger.
@@ -1581,7 +1581,7 @@ fn unit_dropdown(ui: &mut egui::Ui, salt: &str, sel: &mut usize) {
                 !pop.contains(pt) && !rect.contains(pt)
             });
             if over_other {
-                ui.data_mut(|d| d.insert_temp(egui::Id::new(("udd", salt)), false));
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique(("udd", salt)), false));
             }
         }
     }
@@ -1610,7 +1610,7 @@ fn fmt_limit(bytes: u64) -> String {
 
 // ── Torrent ───────────────────────────────────────────────────────────
 
-fn torrent_section(state: &mut UiState, _ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
+fn torrent_section(state: &mut UiState, _ctx: &Ctx, ui: &mut egui::Ui, _w: f32) {
     let p = mk::pal();
     section_head(ui, state.t("Torrent Downloads"), state.t("Settings for BitTorrent downloads."));
 
@@ -1726,7 +1726,7 @@ fn torrent_section(state: &mut UiState, _ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
 
 // ── Network (proxy) ───────────────────────────────────────────────────
 
-fn network_section(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
+fn network_section(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, _w: f32) {
     let p = mk::pal();
     section_head(
         ui,
@@ -2232,7 +2232,7 @@ fn info_box(ui: &mut egui::Ui, title: &str, buttons: &[(&str, &str)], ctx: &Ctx)
             .width();
         let bw = 14.0 + 14.0 + 4.0 + tw + 14.0;
         let br = Rect::from_min_size(pos2(bx, by), vec2(bw, 30.0));
-        let rr = ui.interact(br, egui::Id::new(("tut", label)), Sense::click());
+        let rr = ui.interact(br, egui::Id::unique(("tut", label)), Sense::click());
         ui.painter().rect_filled(
             br,
             CornerRadius::same(15),
@@ -2904,7 +2904,7 @@ fn mini_btn_in(ui: &mut egui::Ui, icon: &str, rect: Rect) -> bool {
     let p = mk::pal();
     let rr = ui.interact(
         rect,
-        egui::Id::new(("mini", icon, rect.min.x.to_bits(), rect.min.y.to_bits())),
+        egui::Id::unique(("mini", icon, rect.min.x.to_bits(), rect.min.y.to_bits())),
         Sense::click(),
     );
     if rr.hovered() {

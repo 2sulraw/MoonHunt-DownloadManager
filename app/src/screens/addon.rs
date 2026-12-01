@@ -140,7 +140,7 @@ pub fn show(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui) {
     let area = ui.available_rect_before_wrap();
     // `.addon-sidebar { transition: width .2s }`.
     let sb_w = ui.ctx().animate_value_with_time(
-        egui::Id::new("addon-sidebar-w"),
+        egui::Id::unique("addon-sidebar-w"),
         if state.addon.collapsed { 0.0 } else { SIDEBAR_W },
         0.2,
     );
@@ -195,7 +195,7 @@ fn sidebar(ui: &mut Ui, state: &mut UiState, ctx: &Ctx, area: Rect, w: f32) {
     // Collapse handle rides the sidebar edge (`right: -13px`); always visible.
     let cc = pos2(sb.min.x + w, sb.min.y + 22.0 + 13.0);
     let btn = Rect::from_center_size(cc, vec2(26.0, 26.0));
-    let crr = ui.interact(btn, egui::Id::new("addon-collapse"), Sense::click());
+    let crr = ui.interact(btn, egui::Id::unique("addon-collapse"), Sense::click());
     let chover = crr.hovered();
     crate::ui::shade::soft_shadow(ui, btn, 13, Color32::BLACK, 2.0, 8.0, 40);
     ui.painter().circle_filled(
@@ -601,9 +601,9 @@ fn addon_row(ui: &mut Ui, state: &mut UiState, ctx: &Ctx, idx: usize, w: f32) {
     );
 
     // `.speed-toggle`: 42×24, 12r; knob 18 slides 18px.
-    let trr = ui.interact(toggle, egui::Id::new(("addon-tgl", row.id.as_str())), Sense::click());
+    let trr = ui.interact(toggle, egui::Id::unique(("addon-tgl", row.id.as_str())), Sense::click());
     let t = ui.ctx().animate_value_with_time(
-        egui::Id::new(("addon-tgl-t", row.id.as_str())),
+        egui::Id::unique(("addon-tgl-t", row.id.as_str())),
         if row.enabled { 1.0 } else { 0.0 },
         0.15,
     );
@@ -628,7 +628,7 @@ fn addon_row(ui: &mut Ui, state: &mut UiState, ctx: &Ctx, idx: usize, w: f32) {
     );
 
     // `.row-icon-btn`: 30×30, 8r.
-    let srr = ui.interact(share, egui::Id::new(("addon-share", row.id.as_str())), Sense::click());
+    let srr = ui.interact(share, egui::Id::unique(("addon-share", row.id.as_str())), Sense::click());
     let shov = srr.hovered();
     ui.painter().rect_filled(
         share,
@@ -781,7 +781,7 @@ fn picker_modal(state: &mut UiState, ectx: &egui::Context, cctx: &Ctx) {
     let mut close = false;
 
     let mut overlay_click = false;
-    egui::Area::new(egui::Id::new("addon-picker-overlay"))
+    egui::Area::new(egui::Id::unique("addon-picker-overlay"))
         .order(egui::Order::Middle)
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
         .show(ectx, |ui| {
@@ -800,7 +800,7 @@ fn picker_modal(state: &mut UiState, ectx: &egui::Context, cctx: &Ctx) {
 
     let body_max = (screen.height() * 0.85 - 61.0 - 63.0).max(120.0);
 
-    egui::Area::new(egui::Id::new("addon-picker"))
+    egui::Area::new(egui::Id::unique("addon-picker"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ectx, |ui| {
@@ -953,7 +953,7 @@ fn picker_modal(state: &mut UiState, ectx: &egui::Context, cctx: &Ctx) {
                             ui.add_space(8.0);
 
                             let r = modal_row(ui, w, 36.0);
-                            let uid = egui::Id::new("addon-picker-url");
+                            let uid = egui::Id::unique("addon-picker-url");
                             let focused = ui.ctx().memory(|m| m.has_focus(uid));
                             let hovered = ui.rect_contains_pointer(r);
                             input_shell(ui, &p, r, focused, hovered, 8);
@@ -1238,7 +1238,7 @@ fn confirm_modal(state: &mut UiState, ectx: &egui::Context, cctx: &Ctx) {
     let w = 380.0_f32.min((screen.width() - 48.0).max(280.0));
 
     let mut overlay_click = false;
-    egui::Area::new(egui::Id::new("addon-confirm-overlay"))
+    egui::Area::new(egui::Id::unique("addon-confirm-overlay"))
         .order(egui::Order::Middle)
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
         .show(ectx, |ui| {
@@ -1255,7 +1255,7 @@ fn confirm_modal(state: &mut UiState, ectx: &egui::Context, cctx: &Ctx) {
     let mut remove = false;
     let mut close = overlay_click || ectx.input(|i| i.key_pressed(Key::Escape));
 
-    egui::Area::new(egui::Id::new("addon-confirm"))
+    egui::Area::new(egui::Id::unique("addon-confirm"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ectx, |ui| {

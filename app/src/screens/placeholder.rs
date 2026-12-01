@@ -7,6 +7,7 @@ use crate::state::UiState;
 use crate::ui::widgets as mk;
 use egui::{vec2, RichText};
 
+#[allow(dead_code)]
 pub fn show(ui_state: &mut UiState, _ctx: &Ctx, ui: &mut egui::Ui, title: &str, stat_rows: &[(&str, usize)]) {
     mk::gap(ui, 12.0);
     if !stat_rows.is_empty() {

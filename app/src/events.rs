@@ -478,11 +478,50 @@ pub fn apply(state: &mut UiState, name: &str, payload: &serde_json::Value) {
                 }
             }
             state.record_speed_samples(&merged);
+            // Direct yt-dlp downloads never appear in aria2's snapshot; their
+            // live updates arrive on "download-progress". Keep running ones
+            // across polls so they don't blink out every second.
+            for prev in &state.downloads {
+                if prev.is_yt && prev.is_live() && !merged.iter().any(|d| d.gid == prev.gid) {
+                    merged.push(prev.clone());
+                }
+            }
             state.downloads = merged;
             state.sort_downloads();
             // `useDownloads.processAria2Items` → `seedFromLiveItems` /
             // `trackBytes` / `checkLimit` on every snapshot the poller pushes.
             state.limit_track(items);
+        }
+
+        // One live row from the direct yt-dlp engine: upsert without touching
+        // the rest of the list.
+        "download-progress" => {
+            let Some(mut vm) = DownloadVm::from_value(&payload) else { return };
+            state.note_first_seen(std::slice::from_ref(&vm));
+            if vm.added_at == 0 {
+                if let Some(&t) = state.first_seen.get(&vm.gid) {
+                    vm.added_at = t;
+                }
+            }
+            state.record_speed_samples(std::slice::from_ref(&vm));
+            if let Some(existing) = state.downloads.iter_mut().find(|d| d.gid == vm.gid) {
+                if vm.file_state.is_empty() {
+                    vm.file_state = existing.file_state.clone();
+                }
+                if vm.path.is_empty() {
+                    vm.path = existing.path.clone();
+                }
+                *existing = vm;
+            } else {
+                state.downloads.push(vm);
+            }
+            state.sort_downloads();
+        }
+
+        // A direct yt-dlp row was cancelled and removed from the DB.
+        "download-removed" => {
+            let Some(gid) = payload.as_str() else { return };
+            state.downloads.retain(|d| d.gid != gid);
         }
 
         // `check_download_file_states` results (one batch of ≤50 completed
@@ -539,9 +578,6 @@ pub fn apply(state: &mut UiState, name: &str, payload: &serde_json::Value) {
             if line.starts_with("[yt-search]") || line.starts_with("[spotify]") {
                 state.spotify.log(line);
             }
-        }
-        "clipboard-url-detected" => {
-            state.toast(true, format!("URL detected: {}", payload.as_str().unwrap_or("")));
         }
         "pending-download" => {
             // `listen('pending-download', () => checkPendingDownloads())` — the

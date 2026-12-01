@@ -1050,10 +1050,9 @@ pub async fn confirm_download_action(
         println!("[confirm_download_action] Per-download proxy set: {}", p);
     }
 
-    let mut header_list: Vec<String> = Vec::new();
     if let Some(hdrs) = headers {
         if !hdrs.is_empty() {
-            header_list = build_header_list(&hdrs);
+            let header_list = build_header_list(&hdrs);
             println!("[confirm_download_action] Passing {} headers to aria2: {:?}", header_list.len(), header_list);
             options.insert("header".to_string(), json!(header_list));
             // Store headers for reqwest retry fallback

@@ -632,7 +632,7 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
             {
                 let r = row(ui, 36.0);
                 let rect = inset(r, 16.0);
-                let fid = egui::Id::new("media-url");
+                let fid = egui::Id::unique("media-url");
                 let hovered = ui.rect_contains_pointer(rect);
                 let focused = ui.ctx().memory(|m| m.has_focus(fid));
                 if ui
@@ -765,7 +765,7 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
             {
                 let r = row(ui, 36.0);
                 let rect = inset(r, 16.0);
-                let fid = egui::Id::new("media-path");
+                let fid = egui::Id::unique("media-path");
                 let hovered = ui.rect_contains_pointer(rect);
                 let focused = ui.ctx().memory(|m| m.has_focus(fid));
                 if ui
@@ -822,7 +822,7 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                 let primary = Rect::from_min_size(pos2(secondary.max.x + 8.0, y), vec2(w, h));
                 if nd_button(
                     ui,
-                    egui::Id::new("media-clear"),
+                    egui::Id::unique("media-clear"),
                     secondary,
                     Some("restart_alt"),
                     crate::i18n::t(&lang, "Clear"),
@@ -834,7 +834,7 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                 let enabled = dl.is_starting || !dl.url.trim().is_empty();
                 if nd_button(
                     ui,
-                    egui::Id::new("media-start"),
+                    egui::Id::unique("media-start"),
                     primary,
                     Some(if dl.is_starting { "hourglass_top" } else { "download" }),
                     if dl.is_starting {
@@ -899,7 +899,7 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                 );
                 if small_button(
                     ui,
-                    egui::Id::new("media-resume-view"),
+                    egui::Id::unique("media-resume-view"),
                     view,
                     "visibility",
                     view_label,
@@ -909,7 +909,7 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                 }
                 if small_button(
                     ui,
-                    egui::Id::new("media-resume-cancel"),
+                    egui::Id::unique("media-resume-cancel"),
                     cancel,
                     "close",
                     cancel_label,
@@ -987,7 +987,7 @@ fn browser_tabs(ui: &mut Ui, p: &Palette, dl: &mut DlUi) {
         Browser::Chrome => 1.0_f32,
     };
     let t = ui.ctx().animate_value_with_time(
-        egui::Id::new("media-browser-tab"),
+        egui::Id::unique("media-browser-tab"),
         idx,
         0.22,
     );
@@ -1034,7 +1034,7 @@ fn browser_tabs(ui: &mut Ui, p: &Palette, dl: &mut DlUi) {
             pos2(rect.min.x + 4.0 + i as f32 * (half + 2.0), rect.min.y + 4.0),
             vec2(half - 2.0, 32.0),
         );
-        let rr = ui.interact(cell, egui::Id::new(("media-browser", i)), Sense::click());
+        let rr = ui.interact(cell, egui::Id::unique(("media-browser", i)), Sense::click());
         let active = (i == 0) == matches!(dl.browser, Browser::Firefox);
         if rr.hovered() && !active {
             // `.nd-tab:hover:not(.active) { background: rgba(255,255,255,.04) }`
@@ -1186,7 +1186,7 @@ pub fn modal(state: &mut UiState, ctx: &Ctx) {
     let mut modal_rect = Rect::NOTHING;
 
     // `.nd-overlay`: fixed inset 0, rgba(0,0,0,.55), click-outside closes.
-    egui::Area::new(egui::Id::new("media-overlay"))
+    egui::Area::new(egui::Id::unique("media-overlay"))
         .order(egui::Order::Middle)
         .anchor(Align2::LEFT_TOP, [0.0, 0.0])
         .show(&gctx, |ui| {
@@ -1211,7 +1211,7 @@ pub fn modal(state: &mut UiState, ctx: &Ctx) {
     // `.nd-overlay { padding: 24px }` + `.nd-modal { max-width: 480px; width: 100% }`.
     let modal_w = (MODAL_W - 2.0).min(screen.width() - 48.0);
 
-    egui::Area::new(egui::Id::new("media-modal"))
+    egui::Area::new(egui::Id::unique("media-modal"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(&gctx, |ui| {
@@ -1247,11 +1247,6 @@ pub fn modal(state: &mut UiState, ctx: &Ctx) {
                     );
 
                     // `.nd-body`: padding 12 16 8, gap 12, scrolls.
-                    {
-                        let s = &mut ui.spacing_mut().scroll;
-                        s.bar_width = 4.0;
-                        s.floating = false;
-                    }
                     egui::ScrollArea::vertical()
                         .id_salt("media-modal-body")
                         .auto_shrink([false, true])
@@ -1360,7 +1355,7 @@ fn modal_header(ui: &mut Ui, p: &Palette, act: &mut Option<ModalAct>, lang: &str
         pos2(h.max.x - 16.0 - 28.0, h.min.y + 18.0),
         vec2(28.0, 28.0),
     );
-    let rr = ui.interact(close, egui::Id::new("media-modal-min"), Sense::click());
+    let rr = ui.interact(close, egui::Id::unique("media-modal-min"), Sense::click());
     if rr.hovered() {
         // `.nd-close:hover { background: rgba(239,83,80,.1); color: status-error }`
         ui.painter().rect_filled(
@@ -1536,7 +1531,7 @@ fn center_block(ui: &mut Ui, p: &Palette, text: &str, done: bool) {
         draw_text(
             ui,
             pos2(cx, r.min.y + 6.0 + 40.0 + 10.0 + 7.8),
-            Align2::LEFT_CENTER,
+            Align2::CENTER_CENTER,
             text,
             regular(13.0),
             p.text_dim,
@@ -1546,7 +1541,7 @@ fn center_block(ui: &mut Ui, p: &Palette, text: &str, done: bool) {
         draw_text(
             ui,
             pos2(cx, r.min.y + 6.0 + 30.0 + 10.0 + 7.8),
-            Align2::LEFT_CENTER,
+            Align2::CENTER_CENTER,
             text,
             regular(13.0),
             p.text_dim,
@@ -1705,11 +1700,6 @@ fn format_select(ui: &mut Ui, dl: &mut DlUi, p: &Palette, lang: &str) {
     );
     child.set_width(inner.width());
     child.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    {
-        let s = &mut child.spacing_mut().scroll;
-        s.bar_width = 4.0;
-        s.floating = false;
-    }
     egui::ScrollArea::vertical()
         .id_salt("media-format-list")
         .auto_shrink([false, false])
@@ -1721,7 +1711,7 @@ fn format_select(ui: &mut Ui, dl: &mut DlUi, p: &Palette, lang: &str) {
                 let w = ui.available_width();
                 let (ir, _) = ui.allocate_exact_size(vec2(w, item_h(f)), Sense::hover());
                 let selected = dl.selected_format.as_deref() == Some(f.format_id.as_str());
-                let resp = ui.interact(ir, egui::Id::new(("media-fmt", i)), Sense::click());
+                let resp = ui.interact(ir, egui::Id::unique(("media-fmt", i)), Sense::click());
                 if selected {
                     ui.painter().rect_filled(
                         ir,
@@ -1941,7 +1931,7 @@ fn log_section(ui: &mut Ui, dl: &mut DlUi, p: &Palette, lang: &str) {
             pos2(head.max.x - 10.0 - tw, head.min.y),
             vec2(tw, head.height()),
         );
-        let rr = ui.interact(cr, egui::Id::new("media-log-clear"), Sense::click());
+        let rr = ui.interact(cr, egui::Id::unique("media-log-clear"), Sense::click());
         draw_text(
             ui,
             pos2(cr.min.x, cr.center().y),
@@ -1967,11 +1957,6 @@ fn log_section(ui: &mut Ui, dl: &mut DlUi, p: &Palette, lang: &str) {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         child.set_width(body.width() - 20.0);
-        {
-            let s = &mut child.spacing_mut().scroll;
-            s.bar_width = 4.0;
-            s.floating = false;
-        }
         egui::ScrollArea::vertical()
             .id_salt("media-log-box")
             .auto_shrink([false, false])
@@ -2050,7 +2035,7 @@ fn modal_footer(ui: &mut Ui, dl: &DlUi, act: &mut Option<ModalAct>, lang: &str) 
         let b = Rect::from_min_size(pos2(x, r.min.y), vec2(w, h));
         if nd_button(
             ui,
-            egui::Id::new(("media-modal-btn", i)),
+            egui::Id::unique(("media-modal-btn", i)),
             b,
             *icon,
             label,

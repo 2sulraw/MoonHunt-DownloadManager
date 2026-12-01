@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VER=0.0.7
+VER=0.0.8
 BIN=/home/werlos/moonhunt-src/target/release/moonhunt
 OUT=/mnt/d/MoonHunt-Rust/dist
 OLD_ICONS=/mnt/d/MoonHunt/src-tauri/icons

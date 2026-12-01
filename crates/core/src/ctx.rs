@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 pub const APP_ID: &str = "com.werlos.moonhunt";
 pub const APP_NAME: &str = "MoonHunt";
 /// Current application version (drives the in-app updater).
-pub const APP_VERSION: &str = "0.0.7";
+pub const APP_VERSION: &str = "0.0.8";
 
 /// Event delivered to the UI thread: (event name, JSON payload).
 pub type Event = (String, serde_json::Value);

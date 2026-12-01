@@ -1007,7 +1007,9 @@ fn update_yt_progress(
             "requestHeaders": [header]
         }]
     });
-    let _ = app.emit("downloads-changed", vec![item]);
+    // Single-row update: a full `downloads-changed` snapshot would replace the
+    // UI list, making every other card vanish between polls.
+    let _ = app.emit("download-progress", &item);
 }
 
 /// Cancels a running direct yt-dlp download by PID and removes the synthetic
@@ -1057,7 +1059,7 @@ pub fn cancel_yt_download(app: crate::ctx::AppHandle, gid: String) -> Result<(),
         paused.remove(&gid);
     }
     let _ = crate::db::remove_download_from_db(app.clone(), gid.clone());
-    let _ = app.emit("downloads-changed", json!([]));
+    let _ = app.emit("download-removed", &gid);
     Ok(())
 }
 
@@ -1111,7 +1113,7 @@ pub fn pause_yt_download(app: crate::ctx::AppHandle, gid: String) -> Result<Stri
             let _ = crate::db::upsert_download(app.clone(), record);
         }
     }
-    let _ = app.emit("downloads-changed", json!([]));
+    // The paused row is persisted above; the next poll replaces the live row.
     Ok(format!("Media download paused ({})", gid))
 }
 

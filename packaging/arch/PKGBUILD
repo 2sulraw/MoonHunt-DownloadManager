@@ -1,6 +1,6 @@
 # Maintainer: MoonHunt Contributors
 pkgname=moonhunt
-pkgver=0.0.7
+pkgver=0.0.8
 pkgrel=1
 pkgdesc="MoonHunt download manager (native Rust/egui)"
 arch=('x86_64')
@@ -34,7 +34,7 @@ install=moonhunt.install
 # injects -flto=auto, which rust-lld cannot link. Disable LTO.
 options=('!lto')
 source=("$pkgname-$pkgver-source.tar.gz::https://github.com/2sulraw/MoonHunt-DownloadManager/releases/download/v$pkgver/moonhunt-$pkgver-source.tar.gz")
-sha256sums=('30720868df2ade2d029202a05db9bf13f828600faa80213b543c7684c7226282')
+sha256sums=('b9495afd65667b9ce20fdbc7f5ca210adde6a974ee10638e45eb06a388faefa9')
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"

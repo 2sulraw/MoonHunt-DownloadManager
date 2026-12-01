@@ -32,6 +32,7 @@ pub struct GroupPendingDl {
 
 impl GroupPendingDl {
     /// The `pending-<n>` placeholder gid the member lists carry.
+    #[allow(dead_code)]
     pub fn gid(&self) -> String {
         format!("pending-{}", self.seq)
     }
@@ -413,6 +414,7 @@ pub enum Filter {
 }
 
 impl Filter {
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Filter::All => "All",
@@ -434,6 +436,7 @@ pub enum SortKey {
 }
 
 impl SortKey {
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             SortKey::Added => "Date Added",
@@ -472,6 +475,7 @@ pub struct UpdateInfo {
 /// Payload of the backend's `update-download-progress` event.
 #[derive(Clone, Copy, Debug)]
 pub struct UpdateProgress {
+    #[allow(dead_code)]
     pub downloaded: u64,
     pub total: u64,
     pub percent: f32,
@@ -508,6 +512,7 @@ pub struct UiState {
     pub add_url: String,
     pub settings: ProxySettings,
     pub settings_dirty: bool,
+    #[allow(dead_code)]
     pub proxy_test_result: Option<String>,
     /// Settings editor category (left nav on the Settings screen).
     pub settings_cat: SettingsCat,
@@ -791,6 +796,9 @@ pub struct UiState {
     pub drag_group: Option<String>,
     /// Old `customOrder` — manual gid slots (session-scoped, like the app).
     pub custom_order: Vec<String>,
+    /// Manual order of top-level rows (`G:<group id>` / `D:<gid>`), so groups
+    /// and ungrouped cards reorder as one list in grab mode.
+    pub manual_layout: Vec<String>,
     /// ── Groups (ported `useGroups.ts`) ───────────────────────────────────────
     pub groups: Vec<crate::groups::DownloadGroup>,
     /// Create-group dialog (`showCreateGroupDialog`).
@@ -929,6 +937,7 @@ fn tz_offset_seconds() -> i32 {
 /// required for dismissal because removal is positional there).
 #[derive(Clone, Debug)]
 pub struct PendingView {
+    #[allow(dead_code)]
     pub idx: usize,
     pub url: String,
     pub filename: String,
@@ -1166,6 +1175,7 @@ impl Default for UiState {
             drag_from_group: None,
             drag_group: None,
             custom_order: Vec::new(),
+            manual_layout: Vec::new(),
             groups: crate::groups::load_groups(),
             g_create_open: false,
             g_create_name: String::new(),
@@ -1393,32 +1403,68 @@ impl UiState {
         }
     }
 
+    /// Snapshot the top-level rows in the order they are currently displayed.
+    /// Only needed when entering manual mode: the active sort already
+    /// interleaves groups and cards, and we must preserve that starting point.
+    fn ensure_manual_layout(&mut self) {
+        if self.sort == SortKey::Manual && !self.manual_layout.is_empty() {
+            return;
+        }
+        let entries = self.grouped_entries();
+        self.manual_layout = entries
+            .iter()
+            .map(|e| match e {
+                DlEntry::Group { id, .. } => group_layout_key(id),
+                DlEntry::Download { gid } => download_layout_key(gid),
+            })
+            .collect();
+    }
+
     /// `reorderDownloads` (dropped on a sibling): swap the two manual slots so
     /// the dragged card lands where the target sat.
     pub fn manual_move(&mut self, gid: &str, target: &str) {
-        if self.custom_order.is_empty() {
+        self.ensure_manual_layout();
+        if self.sort != SortKey::Manual || self.custom_order.is_empty() {
+            // Snapshot the download order the user actually sees. `grouped_entries`
+            // sorts its own copy, so sync `downloads` first.
+            self.sort_downloads();
             self.custom_order = self.downloads.iter().map(|d| d.gid.clone()).collect();
         }
         if !swap_in(&mut self.custom_order, gid, target) {
             return;
         }
+        layout_swap(
+            &mut self.manual_layout,
+            &download_layout_key(gid),
+            &download_layout_key(target),
+        );
         self.sort = SortKey::Manual;
         self.sort_downloads();
     }
 
-    /// `reorderGroups`: move the dragged group into the target's index.
+    /// `reorderGroups`: swap the dragged group with the target group's slot.
     pub fn group_reorder(&mut self, dragged: &str, target: &str) {
-        let Some(from) = self.groups.iter().position(|g| g.id == dragged) else {
-            return;
-        };
-        let group = self.groups.remove(from);
-        let to = self
-            .groups
-            .iter()
-            .position(|g| g.id == target)
-            .unwrap_or(self.groups.len());
-        self.groups.insert(to, group);
-        crate::groups::save_groups(&self.groups);
+        self.ensure_manual_layout();
+        if layout_swap(
+            &mut self.manual_layout,
+            &group_layout_key(dragged),
+            &group_layout_key(target),
+        ) {
+            self.sort = SortKey::Manual;
+        }
+    }
+
+    /// Dropped a group header on an ungrouped card: swap their top-level slots
+    /// so the container moves like a normal card.
+    pub fn group_move_to_card(&mut self, group_id: &str, gid: &str) {
+        self.ensure_manual_layout();
+        if layout_swap(
+            &mut self.manual_layout,
+            &group_layout_key(group_id),
+            &download_layout_key(gid),
+        ) {
+            self.sort = SortKey::Manual;
+        }
     }
 
     /// `groupedDownloads`: groups render as containers around their members;
@@ -1500,7 +1546,25 @@ impl UiState {
             items.into_iter().map(|e| (key(&e), e)).collect();
 
         match self.sort {
-            SortKey::Manual => {}
+            SortKey::Manual => {
+                // Manual slots hold both groups and ungrouped cards, so a
+                // container can sit anywhere in the list like a normal card.
+                if !self.manual_layout.is_empty() {
+                    let slot: std::collections::HashMap<&str, usize> = self
+                        .manual_layout
+                        .iter()
+                        .enumerate()
+                        .map(|(i, k)| (k.as_str(), i))
+                        .collect();
+                    keyed.sort_by_cached_key(|(_, e)| {
+                        let k = match e {
+                            DlEntry::Group { id, .. } => group_layout_key(id),
+                            DlEntry::Download { gid } => download_layout_key(gid),
+                        };
+                        slot.get(k.as_str()).copied().unwrap_or(usize::MAX)
+                    });
+                }
+            }
             SortKey::Name => keyed.sort_by(|a, b| a.0.0.cmp(&b.0.0)),
             SortKey::Size => keyed.sort_by_key(|a| a.0.2),
             SortKey::Added | SortKey::Completed => keyed.sort_by_key(|a| a.0.1),
@@ -2095,6 +2159,29 @@ pub(crate) fn local_utc_offset_ms() -> i64 {
     #[cfg(not(target_os = "windows"))]
     {
         0
+    }
+}
+
+fn group_layout_key(id: &str) -> String {
+    format!("G:{id}")
+}
+
+fn download_layout_key(gid: &str) -> String {
+    format!("D:{gid}")
+}
+
+/// Swap two top-level rows in the manual layout; `false` when either is absent
+/// (or they are the same row), so callers can bail without side effects.
+fn layout_swap(layout: &mut [String], a: &str, b: &str) -> bool {
+    match (
+        layout.iter().position(|k| k == a),
+        layout.iter().position(|k| k == b),
+    ) {
+        (Some(i), Some(j)) if i != j => {
+            layout.swap(i, j);
+            true
+        }
+        _ => false,
     }
 }
 
