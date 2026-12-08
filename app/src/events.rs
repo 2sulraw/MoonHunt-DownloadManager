@@ -745,6 +745,8 @@ pub fn apply(state: &mut UiState, name: &str, payload: &serde_json::Value) {
             if !crate::screens::media::apply_event(state, name, payload)
                 && !crate::screens::addon::apply_event(state, name, payload)
                 && !crate::screens::spotify::apply_event(state, name, payload)
+                && !crate::github_ui::apply_event(state, name, payload)
+                && !crate::youtube_ui::apply_event(state, name, payload)
             {
                 push_log(state, &format!("[event] {name}: {payload}"));
             }

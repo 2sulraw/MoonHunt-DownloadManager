@@ -87,13 +87,14 @@ fn inline_divider(ui: &mut egui::Ui) {
 
 const SIDEBAR_W: f32 = 240.0;
 
-const CATEGORIES: [(SettingsCat, &str, &str); 8] = [
+const CATEGORIES: [(SettingsCat, &str, &str); 9] = [
     (SettingsCat::General, "General", "tune"),
     (SettingsCat::Aria2c, "Aria2c", "cloud_download"),
     (SettingsCat::Url, "URL Downloads", "link"),
     (SettingsCat::Torrent, "Torrent", "bolt"),
     (SettingsCat::Network, "Network", "wifi"),
     (SettingsCat::Extension, "Extension", "extension"),
+    (SettingsCat::Media, "Media", "movie"),
     (SettingsCat::Appearance, "Appearance", "palette"),
     (SettingsCat::Performance, "Performance", "monitoring"),
 ];/// Footer metrics: border 1 + padding 12/16 + save 38 + gap 6 + reset 32.
@@ -316,6 +317,7 @@ fn content(ui: &mut egui::Ui, state: &mut UiState, ctx: &Ctx) {
                     SettingsCat::Torrent => torrent_section(state, ctx, ui, w),
                     SettingsCat::Network => network_section(state, ctx, ui, w),
                     SettingsCat::Extension => extension_section(state, ctx, ui, w),
+                    SettingsCat::Media => media_section(state, ctx, ui, w),
                     SettingsCat::Appearance => appearance_section(state, ctx, ui, w),
                     SettingsCat::Performance => performance_section(state, ctx, ui, w),
                 }
@@ -2281,6 +2283,49 @@ fn info_box(ui: &mut egui::Ui, title: &str, buttons: &[(&str, &str)], ctx: &Ctx)
 
 // ── Appearance ────────────────────────────────────────────────────────
 
+fn media_section(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
+    section_head(
+        ui,
+        state.t("Media"),
+        "Default YouTube cookie browser, yt-dlp binary, JS runtimes, and FFmpeg merger tools.",
+    );
+
+    field_label(ui, "Default Cookie Browser");
+    let browsers = [
+        (crate::screens::media::downloader::Browser::Firefox, "Firefox"),
+        (crate::screens::media::downloader::Browser::Chrome, "Chrome"),
+    ];
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let p = mk::pal();
+        for (b, lbl) in browsers {
+            let active = state.media.dl.browser == b;
+            let btn = egui::Button::new(
+                RichText::new(lbl)
+                    .size(12.5)
+                    .color(if active { Color32::WHITE } else { p.text }),
+            )
+            .fill(if active { p.accent } else { p.bg_card })
+            .stroke(Stroke::new(1.0, if active { p.accent } else { p.border }))
+            .corner_radius(CornerRadius::same(8));
+            if ui.add(btn).clicked() {
+                state.media.dl.browser = b;
+            }
+        }
+    });
+    mk::gap(ui, 6.0);
+    hint(
+        ui,
+        "Used when scanning or downloading YouTube videos that require browser cookies.",
+    );
+
+    inline_divider(ui);
+
+    crate::screens::media::tools::cards(state, ctx, ui, w);
+
+    end_section(ui);
+}
+
 fn appearance_section(state: &mut UiState, _ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
     let p = mk::pal();
     section_head(
@@ -2441,6 +2486,129 @@ fn appearance_section(state: &mut UiState, _ctx: &Ctx, ui: &mut egui::Ui, w: f32
             }
             if rr.clicked() {
                 state.settings.theme = preset.name.to_string();
+                state.settings_dirty = true;
+            }
+        }
+    });
+    mk::gap(ui, 24.0);
+
+    // Download card view style: Legacy vs New look.
+    field_label(ui, state.t("Download Card View"));
+    let card_style = if state.settings.download_card_style == "legacy" {
+        "legacy"
+    } else {
+        "new-look"
+    };
+    let style_cards: [(&str, &str, &str); 2] = [
+        ("legacy", state.t("Legacy"), state.t("Classic full-width card layout")),
+        ("new-look", state.t("New look"), state.t("File preview thumbnail on the left")),
+    ];
+    let scw = ((w - 12.0) / 2.0).clamp(160.0, 260.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
+        for (key, name, desc) in style_cards {
+            let active = card_style == key;
+            let r = Rect::from_min_size(ui.cursor().min, vec2(scw, 118.0));
+            let hov = ui
+                .ctx()
+                .pointer_interact_pos()
+                .is_some_and(|m| r.contains(m));
+            let border_c = if active {
+                p.accent_strong
+            } else if hov {
+                blend_rgb(p.border, p.accent_strong, 0.3)
+            } else {
+                p.border
+            };
+            ui.painter().rect_filled(r, CornerRadius::same(12), p.bg_card);
+            ui.painter().rect_stroke(
+                r,
+                CornerRadius::same(12),
+                Stroke::new(2.0, border_c),
+                StrokeKind::Inside,
+            );
+            // Mini schematic preview (62px tall)
+            let pv = Rect::from_min_size(r.min + vec2(2.0, 2.0), vec2(scw - 4.0, 62.0));
+            ui.painter().rect_filled(
+                pv,
+                CornerRadius { nw: 10, ne: 10, se: 0, sw: 0 },
+                p.bg_surface,
+            );
+            if key == "new-look" {
+                let thumb = Rect::from_min_size(pv.min + vec2(12.0, 11.0), vec2(40.0, 40.0));
+                ui.painter().rect_filled(
+                    thumb,
+                    CornerRadius::same(7),
+                    p.accent.gamma_multiply(0.18),
+                );
+                ui.painter().rect_stroke(
+                    thumb,
+                    CornerRadius::same(7),
+                    Stroke::new(1.0, p.accent.gamma_multiply(0.35)),
+                    StrokeKind::Inside,
+                );
+                mi::paint_centered(ui.painter(), thumb.center(), "image", 18.0, p.accent_strong);
+                let tx = thumb.max.x + 10.0;
+                let lw = (pv.max.x - 12.0 - tx).max(24.0);
+                ui.painter().rect_filled(
+                    Rect::from_min_size(pos2(tx, pv.min.y + 15.0), vec2(lw * 0.72, 7.0)),
+                    CornerRadius::same(3),
+                    p.text_dim.gamma_multiply(0.45),
+                );
+                ui.painter().rect_filled(
+                    Rect::from_min_size(pos2(tx, pv.min.y + 29.0), vec2(lw, 4.0)),
+                    CornerRadius::same(2),
+                    p.accent.gamma_multiply(0.6),
+                );
+                ui.painter().rect_filled(
+                    Rect::from_min_size(pos2(tx, pv.min.y + 40.0), vec2(lw * 0.45, 5.0)),
+                    CornerRadius::same(2),
+                    p.text_dim.gamma_multiply(0.25),
+                );
+            } else {
+                let lw = (scw - 4.0 - 24.0).max(40.0);
+                ui.painter().rect_filled(
+                    Rect::from_min_size(pv.min + vec2(12.0, 14.0), vec2(lw * 0.55, 7.0)),
+                    CornerRadius::same(3),
+                    p.text_dim.gamma_multiply(0.45),
+                );
+                ui.painter().rect_filled(
+                    Rect::from_min_size(pv.min + vec2(12.0, 29.0), vec2(lw, 4.0)),
+                    CornerRadius::same(2),
+                    p.accent.gamma_multiply(0.6),
+                );
+                ui.painter().rect_filled(
+                    Rect::from_min_size(pv.min + vec2(12.0, 41.0), vec2(lw * 0.35, 5.0)),
+                    CornerRadius::same(2),
+                    p.text_dim.gamma_multiply(0.25),
+                );
+            }
+            let iy = r.min.y + 2.0 + 62.0 + 9.0;
+            ui.painter().text(
+                pos2(r.min.x + 12.0, iy),
+                Align2::LEFT_TOP,
+                name,
+                FontId::new(13.0, crate::ui::tokens::typography::semibold_family()),
+                p.text,
+            );
+            ui.painter().text(
+                pos2(r.min.x + 12.0, iy + 18.0),
+                Align2::LEFT_TOP,
+                desc,
+                FontId::new(11.0, egui::FontFamily::Proportional),
+                p.text_dim,
+            );
+            if active {
+                mi::paint_centered(
+                    ui.painter(),
+                    pos2(r.max.x - 8.0 - 10.0, r.min.y + 8.0 + 10.0),
+                    "check_circle",
+                    20.0,
+                    p.accent_strong,
+                );
+            }
+            if ui.allocate_rect(r, Sense::click()).clicked() {
+                state.settings.download_card_style = key.to_string();
                 state.settings_dirty = true;
             }
         }

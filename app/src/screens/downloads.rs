@@ -42,7 +42,9 @@ pub fn show(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
                 let w = ui.available_width();
                 hero(state, ctx, ui, w);
                 ui.add_space(18.0); // `.settings-hero` margin-bottom
-                if state.visible_downloads().is_empty() {
+                let has_gh = !state.github_repos.is_empty() || !state.youtube_cards.is_empty();
+                let has_dl = !state.visible_downloads().is_empty();
+                if !has_dl && !has_gh {
                     empty_state(state, ui, w);
                 } else if state.view_compact {
                     compact_list(state, ctx, ui, w);
@@ -115,18 +117,36 @@ fn draw_drag_ghost(state: &UiState, ui: &Ui) {
     let lift = 4.0 * t;
 
     let (title, badge, accent_col) = if let Some(gid) = state.drag_gid.as_deref() {
-        let Some(vm) = state.downloads.iter().find(|d| d.gid == gid) else {
-            return;
-        };
-        let label = match vm.status {
-            Status::Active => "Active",
-            Status::Waiting => "Waiting",
-            Status::Paused => "Paused",
-            Status::Complete => "Completed",
-            Status::Error => "Failed",
-            Status::Removed => "Cancelled",
-        };
-        (vm.filename.clone(), state.t(label).to_owned(), p.accent_strong)
+        if let Some(repo) = state.github_repos.iter().find(|r| r.id == gid) {
+            (
+                format!("{}/{}", repo.owner, repo.repo),
+                "GitHub".to_owned(),
+                p.accent_strong,
+            )
+        } else if let Some(yt) = state.youtube_cards.iter().find(|c| c.id == gid) {
+            (
+                if yt.title.is_empty() {
+                    yt.url.clone()
+                } else {
+                    yt.title.clone()
+                },
+                "YouTube".to_owned(),
+                Color32::from_rgb(239, 83, 80),
+            )
+        } else {
+            let Some(vm) = state.downloads.iter().find(|d| d.gid == gid) else {
+                return;
+            };
+            let label = match vm.status {
+                Status::Active => "Active",
+                Status::Waiting => "Waiting",
+                Status::Paused => "Paused",
+                Status::Complete => "Completed",
+                Status::Error => "Failed",
+                Status::Removed => "Cancelled",
+            };
+            (vm.filename.clone(), state.t(label).to_owned(), p.accent_strong)
+        }
     } else if let Some(group_id) = state.drag_group.as_deref() {
         let Some(g) = state.group_by_id(group_id) else {
             return;
@@ -452,6 +472,94 @@ fn draw_text_spaced(
         x += adv + spacing;
     }
     Rect::from_min_size(pos2(at.x + anchor_x, y), vec2(total, height))
+}
+
+/// Measure exact width of text drawn by `draw_text_spaced_centered`, including
+/// per-character advances, letter spacing, and fake-bold smear.
+fn spaced_text_width(ui: &Ui, text: &str, font: FontId, spacing: f32, smear: f32) -> f32 {
+    let p = ui.painter();
+    if crate::rtl::has_rtl(text) {
+        return p.layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return 0.0;
+    }
+    let adv_sum: f32 = chars
+        .iter()
+        .map(|c| p.layout_no_wrap(c.to_string(), font.clone(), Color32::WHITE).size().x)
+        .sum();
+    adv_sum + spacing * (chars.len() as f32 - 1.0) + smear
+}
+
+/// Draw spaced text whose visible glyph ink (`mesh_bounds`) is vertically
+/// centered on `at.y` (so all-caps pill labels sit dead-center inside their
+/// background rect rather than riding high above empty descender space).
+fn draw_text_spaced_centered(
+    ui: &Ui,
+    at: egui::Pos2,
+    anchor_x: Align,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    spacing: f32,
+    smear: f32,
+) {
+    let p = ui.painter();
+    if crate::rtl::has_rtl(text) {
+        let g = p.layout_no_wrap(text.to_owned(), font, color);
+        let size = g.size();
+        let dx = match anchor_x {
+            Align::Min => 0.0,
+            Align::Center => -size.x * 0.5,
+            Align::Max => -size.x,
+        };
+        let ink_cy = if g.mesh_bounds.is_finite() && g.mesh_bounds.height() > 0.0 {
+            g.mesh_bounds.center().y
+        } else {
+            size.y * 0.5
+        };
+        p.galley(pos2(at.x + dx, at.y - ink_cy), g, color);
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return;
+    }
+    let galleys: Vec<std::sync::Arc<egui::Galley>> = chars
+        .iter()
+        .map(|c| p.layout_no_wrap(c.to_string(), font.clone(), color))
+        .collect();
+    let advances: Vec<f32> = galleys.iter().map(|g| g.size().x).collect();
+    let total: f32 =
+        advances.iter().sum::<f32>() + spacing * (chars.len() as f32 - 1.0) + smear;
+    let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+    for g in &galleys {
+        let b = g.mesh_bounds;
+        if b.is_finite() && b.height() > 0.0 {
+            min_y = min_y.min(b.min.y);
+            max_y = max_y.max(b.max.y);
+        }
+    }
+    let ink_cy = if min_y.is_finite() && max_y.is_finite() {
+        (min_y + max_y) * 0.5
+    } else {
+        galleys[0].size().y * 0.5
+    };
+    let dx = match anchor_x {
+        Align::Min => 0.0,
+        Align::Center => -total * 0.5,
+        Align::Max => -total,
+    };
+    let mut x = at.x + dx;
+    let y = at.y - ink_cy;
+    for (g, adv) in galleys.iter().zip(advances.iter()) {
+        p.galley(pos2(x, y), g.clone(), color);
+        if smear > 0.0 {
+            p.galley(pos2(x + smear, y), g.clone(), color);
+        }
+        x += adv + spacing;
+    }
 }
 
 #[allow(dead_code)]
@@ -1065,8 +1173,7 @@ fn filter_bar(state: &mut UiState, ui: &mut Ui, fb: Rect, salt: &str) {
         };
         mi::paint_centered(
             ui.painter(),
-            // Chromium rasters these glyphs 1px right of egui's integer snap.
-            pos2(b.center().x + 1.0, b.center().y),
+            b.center(),
             icon,
             18.0,
             color,
@@ -1659,6 +1766,18 @@ fn list(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, _w: f32) {
             crate::state::DlEntry::Download { gid } => {
                 draw_plain_card(state, ctx, ui, gid, false)
             }
+            crate::state::DlEntry::GitHubRepo { id } => {
+                crate::github_ui::draw_single_repo_card(state, ctx, ui, ui.available_width(), id);
+            }
+            crate::state::DlEntry::YouTubeCard { id } => {
+                crate::youtube_ui::draw_single_youtube_card(
+                    state,
+                    ctx,
+                    ui,
+                    ui.available_width(),
+                    id,
+                );
+            }
         });
     }
 }
@@ -1675,17 +1794,36 @@ fn group_at(ui: &Ui, state: &UiState, pos: Pos2) -> Option<String> {
 
 /// Card under `pos` — only used outside group containers, which win the test.
 fn card_at(ui: &Ui, state: &UiState, pos: Pos2) -> Option<String> {
-    state.downloads.iter().find_map(|d| {
-        ui.ctx()
-            .data(|d2| d2.get_temp::<Rect>(egui::Id::unique("dl_card_rect").with(&d.gid)))
-            .filter(|r| r.contains(pos))
-            .map(|_| d.gid.clone())
-    })
+    state
+        .downloads
+        .iter()
+        .find_map(|d| {
+            ui.ctx()
+                .data(|d2| d2.get_temp::<Rect>(egui::Id::unique("dl_card_rect").with(&d.gid)))
+                .filter(|r| r.contains(pos))
+                .map(|_| d.gid.clone())
+        })
+        .or_else(|| {
+            state.github_repos.iter().find_map(|r| {
+                ui.ctx()
+                    .data(|d2| d2.get_temp::<Rect>(egui::Id::unique("dl_card_rect").with(&r.id)))
+                    .filter(|rect| rect.contains(pos))
+                    .map(|_| r.id.clone())
+            })
+        })
+        .or_else(|| {
+            state.youtube_cards.iter().find_map(|c| {
+                ui.ctx()
+                    .data(|d2| d2.get_temp::<Rect>(egui::Id::unique("dl_card_rect").with(&c.id)))
+                    .filter(|rect| rect.contains(pos))
+                    .map(|_| c.id.clone())
+            })
+        })
 }
 
 /// Resolve a grab-mode drop: containers take membership, siblings take a
 /// manual slot, empty space drops the group membership (`handleDrop`).
-fn drop_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, gid: &str, from_group: Option<&str>) {
+pub(crate) fn drop_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, gid: &str, from_group: Option<&str>) {
     let Some(pos) = ui.ctx().pointer_interact_pos() else {
         eprintln!("[drag] drop {gid}: no pointer");
         return;
@@ -1696,6 +1834,10 @@ fn drop_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, gid: &str, from_group:
         card_at(ui, state, pos)
     );
     if let Some(target) = group_at(ui, state, pos) {
+        if gid.starts_with("gh:") || gid.starts_with("yt:") {
+            state.group_move_to_card(&target, gid);
+            return;
+        }
         if from_group == Some(target.as_str()) {
             // Dropped back inside its own container: reorder among its members
             // instead of bailing (the container wins over the card hit-test).
@@ -2519,20 +2661,43 @@ fn draw_card_top(
 
     let actions = card_actions(card);
     let n = actions.len() as f32;
+    let new_look = state.settings.download_card_style != "legacy";
+    let content_x = if new_look {
+        let preview_size = 88.0;
+        let preview_rect = Rect::from_min_size(
+            pos2(rect.min.x + 16.0, rect.center().y - preview_size * 0.5),
+            vec2(preview_size, preview_size),
+        );
+        let egui_ctx = ui.ctx().clone();
+        crate::ui::preview::draw_file_preview(
+            ui,
+            &egui_ctx,
+            preview_rect,
+            &card.path,
+            &card.filename,
+            10,
+            &p,
+        );
+        preview_rect.max.x + 14.0
+    } else {
+        rect.min.x + 16.0
+    };
+    let name_x = if new_look { content_x } else { rect.min.x + 17.0 };
 
-    // â”€â”€ Top row: filename âœ¥ status actions (17px icons in 28Ã—28 r6 wells).
-    // `.download-list-card` = padding 12px 16px + 1px border â†’ the content box
+    // ── Top row: filename ✥ status actions (17px icons in 28×28 r6 wells).
+    // `.download-list-card` = padding 12px 16px + 1px border → the content box
     // starts 13px below the card's top edge and 17px from its left edge.
-    let name_max = (w - 32.0 - (n * 28.0 + (n - 1.0)) - 8.0).max(60.0);
+    let actions_w = n * 28.0 + (n - 1.0);
+    let name_max = (rect.max.x - 16.0 - actions_w - 8.0 - name_x).max(60.0);
     // `.dlc-top { align-items: center }`: the 28px-tall action wells set the row
     // height, so the filename's line box is centred in +13..+41 (ink lands at
     // card+21..+31, matching the reference). The old app also renders the name
     // with the Bold face (600 selects the loaded 700 file there), not SemiBold.
     // Chromium paints the 600 request on the bundled 400 face with a fake-bold
-    // smear (13.5/24 = 0.56px); a real face tracks differently â€” see h1.
+    // smear (13.5/24 = 0.56px); a real face tracks differently — see h1.
     draw_text_spaced(
         ui,
-        pos2(rect.min.x + 17.0, rect.min.y + 27.0),
+        pos2(name_x, rect.min.y + 27.0),
         Align2::LEFT_CENTER,
         ellipsize(ui, &card.filename, regular(13.5), name_max).as_str(),
         regular(13.5),
@@ -2567,34 +2732,43 @@ fn draw_card_top(
         ax += 29.0;
     }
 
-    // â”€â”€ Info row: status pill + source badge + size (+ speed/eta when live).
+    // ── Info row: status pill + source badge + size (+ speed/eta when live).
     let cy = rect.min.y + 47.0 + 10.0;
     let (glyph, color, label) = card.pill();
     let label = state.t(label);
     let up = label.to_uppercase();
     // .dlc-pill: 10.5px/700, letter-spacing .03em; the bundle has Nunito 400
     // only, so Chromium paints 700 as 400 advances + a size/24px smear
-    // (Skia fake-bold) â€” a real Bold face here is visibly too wide.
+    // (Skia fake-bold) — a real Bold face here is visibly too wide.
     let pf = regular(10.5);
     let pill_spacing = 0.03 * 10.5;
-    let tw = text_width(ui, &up, pf.clone()) + pill_spacing * (up.chars().count() as f32 - 1.0);
-    let pill_w = 16.0 + 13.0 + 3.0 + tw;
-    let pill = Rect::from_min_size(pos2(rect.min.x + 16.0, cy - 9.5), vec2(pill_w, 19.0));
+    let pill_smear = 10.5 / 24.0;
+    let tw = spaced_text_width(ui, &up, pf.clone(), pill_spacing, pill_smear);
+    let content_w = 13.0 + 4.0 + tw;
+    let pill_w = 8.0 + content_w + 8.0;
+    let pill = Rect::from_min_size(pos2(content_x, cy - 9.5), vec2(pill_w, 19.0));
     ui.painter().rect_filled(
         pill,
         CornerRadius::same(99),
         mk::blend(p.bg_card, card.pill_bg(), 0.12),
     );
-    mi::paint_centered(ui.painter(), pos2(pill.min.x + 8.0 + 6.5, cy), glyph, 13.0, color);
-    draw_text_spaced(
+    let pill_start_x = pill.center().x - content_w * 0.5;
+    mi::paint_centered(
+        ui.painter(),
+        pos2(pill_start_x + 6.5, pill.center().y),
+        glyph,
+        13.0,
+        color,
+    );
+    draw_text_spaced_centered(
         ui,
-        pos2(pill.min.x + 8.0 + 13.0 + 3.0, cy),
-        Align2::LEFT_CENTER,
+        pos2(pill_start_x + 13.0 + 4.0, pill.center().y),
+        Align::Min,
         &up,
         pf,
         color,
         pill_spacing,
-        10.5 / 24.0,
+        pill_smear,
     );
     let mut x = pill.max.x + 6.0;
 
@@ -2602,37 +2776,49 @@ fn draw_card_top(
     if card.is_yt {
         // .dlc-badge.yt: 10px/600 (400 face + Skia fake-bold smear), y 2px 7px.
         let bf = regular(10.0);
-        let bw = 15.0 + 12.0 + 3.0 + text_width(ui, "yt-dlp", bf.clone());
-        let badge = Rect::from_min_size(pos2(x, cy - 8.0), vec2(bw, 18.0));
+        let b_smear = 10.0 / 24.0;
+        let btw = spaced_text_width(ui, "yt-dlp", bf.clone(), 0.0, b_smear);
+        let b_content_w = 12.0 + 3.0 + btw;
+        let bw = 7.0 + b_content_w + 7.0;
+        let badge = Rect::from_min_size(pos2(x, cy - 9.0), vec2(bw, 18.0));
         ui.painter()
             .rect_filled(badge, CornerRadius::same(4), mk::blend(p.bg_card, p.status_error, 0.08));
-        mi::paint_centered(ui.painter(), pos2(x + 7.0 + 6.0, cy), "smart_display", 12.0, p.status_error);
-        draw_text_spaced(
+        let b_start_x = badge.center().x - b_content_w * 0.5;
+        mi::paint_centered(
+            ui.painter(),
+            pos2(b_start_x + 6.0, badge.center().y),
+            "smart_display",
+            12.0,
+            p.status_error,
+        );
+        draw_text_spaced_centered(
             ui,
-            pos2(x + 7.0 + 12.0 + 3.0, cy),
-            Align2::LEFT_CENTER,
+            pos2(b_start_x + 12.0 + 3.0, badge.center().y),
+            Align::Min,
             "yt-dlp",
             bf,
             p.status_error,
             0.0,
-            10.0 / 24.0,
+            b_smear,
         );
         x += bw + 6.0;
     } else {
         let bf = regular(10.0);
-        let bw = 15.0 + text_width(ui, "HTTP", bf.clone());
-        let badge = Rect::from_min_size(pos2(x, cy - 8.0), vec2(bw, 18.0));
+        let b_smear = 10.0 / 24.0;
+        let btw = spaced_text_width(ui, "HTTP", bf.clone(), 0.0, b_smear);
+        let bw = 8.0 + btw + 8.0;
+        let badge = Rect::from_min_size(pos2(x, cy - 9.0), vec2(bw, 18.0));
         ui.painter()
             .rect_filled(badge, CornerRadius::same(4), mk::blend(p.bg_card, p.accent, 0.08));
-        draw_text_spaced(
+        draw_text_spaced_centered(
             ui,
-            pos2(x + 8.0, cy),
-            Align2::LEFT_CENTER,
+            badge.center(),
+            Align::Center,
             "HTTP",
             bf,
             p.accent_strong,
             0.0,
-            10.0 / 24.0,
+            b_smear,
         );
         x += bw + 6.0;
     }
@@ -2655,27 +2841,30 @@ fn draw_card_top(
         let up = label.to_uppercase();
         let ff = regular(10.0);
         let sp = 0.03 * 10.0;
-        let tw = text_width(ui, &up, ff.clone()) + sp * (up.chars().count() as f32 - 1.0);
-        let fw = 7.0 + 12.0 + 3.0 + tw + 7.0;
+        let f_smear = 10.0 / 24.0;
+        let tw = spaced_text_width(ui, &up, ff.clone(), sp, f_smear);
+        let f_content_w = 12.0 + 4.0 + tw;
+        let fw = 7.0 + f_content_w + 7.0;
         let fs_rect = Rect::from_min_size(pos2(x, cy - 9.0), vec2(fw, 18.0));
         ui.painter()
             .rect_filled(fs_rect, CornerRadius::same(4), bg);
+        let f_start_x = fs_rect.center().x - f_content_w * 0.5;
         mi::paint_centered(
             ui.painter(),
-            pos2(fs_rect.min.x + 7.0 + 6.0, cy),
+            pos2(f_start_x + 6.0, fs_rect.center().y),
             icon,
             12.0,
             fg,
         );
-        draw_text_spaced(
+        draw_text_spaced_centered(
             ui,
-            pos2(fs_rect.min.x + 7.0 + 12.0 + 3.0, cy),
-            Align2::LEFT_CENTER,
+            pos2(f_start_x + 12.0 + 4.0, fs_rect.center().y),
+            Align::Min,
             &up,
             ff,
             fg,
             sp,
-            10.0 / 24.0,
+            f_smear,
         );
         // `.dlc-file-state` title — hover only, never an `interact` (the card's
         // own click covers this rect).
@@ -2744,10 +2933,10 @@ fn draw_card_top(
         let _ = r;
     }
 
-    // â”€â”€ Progress track: 5px, hover-bg, r4; fill per status.
+    // ── Progress track: 5px, hover-bg, r4; fill per status.
     let track = Rect::from_min_size(
-        pos2(rect.min.x + 16.0, rect.min.y + 74.0),
-        vec2(rect.width() - 32.0, 5.0),
+        pos2(content_x, rect.min.y + 74.0),
+        vec2((rect.max.x - 16.0 - content_x).max(20.0), 5.0),
     );
     ui.painter()
         .rect_filled(track, CornerRadius::same(4), p.hover_veil);
@@ -2783,14 +2972,14 @@ fn draw_card_top(
     let bottom_cy = rect.min.y + 96.45;
     mi::paint_centered(
         ui.painter(),
-        pos2(rect.min.x + 16.0 + 6.0, bottom_cy),
+        pos2(content_x + 6.0, bottom_cy),
         "layers",
         12.0,
         p.text_muted,
     );
     draw_text(
         ui,
-        pos2(rect.min.x + 16.0 + 12.0 + 3.0, bottom_cy),
+        pos2(content_x + 12.0 + 3.0, bottom_cy),
         Align2::LEFT_CENTER,
         &conn_text,
         cf,
@@ -2802,7 +2991,7 @@ fn draw_card_top(
         let err_label = state.t("Error");
         let bw = 8.0 + 13.0 + 4.0 + text_width(ui, err_label, ef.clone()) + 8.0;
         let b = Rect::from_min_size(
-            pos2(rect.min.x + 16.0 + 12.0 + 3.0 + cw + 8.0, bottom_cy - 11.15),
+            pos2(content_x + 12.0 + 3.0 + cw + 8.0, bottom_cy - 11.15),
             vec2(bw, 22.3),
         );
         let rr = ui.interact(b, egui::Id::unique("dlc_err").with(&card.gid), Sense::click());
@@ -3082,6 +3271,18 @@ fn compact_list(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, _w: f32) {
                     let focused = card_focus(state, ui, gid);
                     draw_compact_card(state, ui, ctx, &card, focused, false, None);
                 }
+            }
+            crate::state::DlEntry::GitHubRepo { id } => {
+                crate::github_ui::draw_single_repo_card(state, ctx, ui, ui.available_width(), id);
+            }
+            crate::state::DlEntry::YouTubeCard { id } => {
+                crate::youtube_ui::draw_single_youtube_card(
+                    state,
+                    ctx,
+                    ui,
+                    ui.available_width(),
+                    id,
+                );
             }
         });
     }

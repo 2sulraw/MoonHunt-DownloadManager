@@ -11,6 +11,8 @@ mod download_dialogs;
 mod events;
 mod extension_pending;
 mod file_state;
+mod github_ui;
+mod youtube_ui;
 mod group_dialogs;
 mod groups;
 mod i18n;
@@ -134,7 +136,10 @@ impl App {
             s.ui.screen = match v.as_str() {
                 "Home" => Screen::Home,
                 "Downloads" => Screen::Downloads,
-                "Media" => Screen::Media,
+                "Media" => {
+                    s.ui.settings_cat = SettingsCat::Media;
+                    Screen::Settings
+                }
                 "Addon" => Screen::Addon,
                 "Settings" => Screen::Settings,
                 _ => s.ui.screen,
@@ -149,6 +154,7 @@ impl App {
                 "extension" => SettingsCat::Extension,
                 "appearance" => SettingsCat::Appearance,
                 "performance" => SettingsCat::Performance,
+                "media" => SettingsCat::Media,
                 _ => SettingsCat::General,
             };
         }
@@ -734,6 +740,9 @@ impl App {
             })
             .collect();
         if let Some(core) = self.core.clone() {
+            if let Ok(mut guard) = core.state().proxy_settings.lock() {
+                *guard = settings.clone();
+            }
             let rt = self.rt.clone();
             rt.spawn(async move {
                 let _ = moonhunt_core::db::save_all_settings(settings.clone(), core.clone()).await;
@@ -867,15 +876,39 @@ impl App {
     }
 
     /// The ~25 MB of system CJK fonts are only worth holding while Japanese or
-    /// Chinese text is on screen: a ja/zh locale (whole UI) or the Settings
-    /// language cards. Leaving Settings gives the memory back.
+    /// Chinese text is on screen: a ja/zh locale (whole UI), the Settings
+    /// language cards, or an open GitHub repo modal whose README contains CJK.
     fn sync_fonts(&self, ctx: &egui::Context) {
-        if matches!(self.ui.settings.language.as_str(), "ja" | "zh")
+        let modal_open = self.ui.gh_modal_repo_id.is_some();
+        let modal_readme = self.ui.gh_modal_repo_id.as_ref().and_then(|id| {
+            self.ui
+                .github_repos
+                .iter()
+                .find(|r| &r.id == id)
+                .and_then(|r| r.details.as_ref())
+                .and_then(|d| d.readme.as_deref())
+        });
+        let modal_needs_cjk = modal_readme.is_some_and(|r| {
+            r.chars().any(|c| {
+                ('\u{3000}'..='\u{9FFF}').contains(&c)
+                    || ('\u{FF00}'..='\u{FFEF}').contains(&c)
+            })
+        });
+        let modal_needs_kana = modal_readme.is_some_and(|r| {
+            r.chars().any(|c| ('\u{3040}'..='\u{30FF}').contains(&c))
+        });
+        let need_cjk = matches!(self.ui.settings.language.as_str(), "ja" | "zh")
             || self.ui.screen == Screen::Settings
-        {
-            ui::theme::install_cjk_fonts(ctx);
-        } else {
-            ui::theme::release_cjk_fonts(ctx);
+            || modal_needs_cjk;
+        let need_ja = self.ui.settings.language == "ja"
+            || self.ui.screen == Screen::Settings
+            || modal_needs_kana;
+        if need_cjk || modal_open {
+            ui::theme::install_extra_fonts(ctx, need_cjk, need_ja, modal_open);
+        } else if ui::theme::release_cjk_fonts(ctx) {
+            // Font atlas + mapped font pages just got dropped; hand the
+            // freed pages back to the OS instead of keeping them resident.
+            trim_working_set();
         }
     }
 
@@ -938,10 +971,9 @@ impl App {
                 ui.add_space(32.0); // `.sidebar-logo` margin-bottom
 
                 // `.menu-item`s: column, 24px icon + 11px label, padding 12 0.
-                let items: [(state::Screen, &str, &str); 5] = [
+                let items: [(state::Screen, &str, &str); 4] = [
                     (state::Screen::Home, "home", "Home"),
                     (state::Screen::Downloads, "cloud_download", "Downloads"),
-                    (state::Screen::Media, "movie", "Media"),
                     (state::Screen::Addon, "extension", "Addon"),
                     (state::Screen::Settings, "settings", "Settings"),
                 ];

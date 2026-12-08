@@ -38,7 +38,7 @@ pub fn card_frame() -> egui::Frame {
         })
 }
 
-pub(super) use crate::ui::shade::{grad135, soft_shadow};
+pub(super) use crate::ui::shade::grad135;
 
 /// `.media-page` — `width: min(720px, 100%); margin: 0 auto; padding: 4px 0
 /// 20px; gap: 14px` (the `content-area` scroll + 20px sides come from the

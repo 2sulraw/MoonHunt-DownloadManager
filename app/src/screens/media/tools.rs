@@ -216,11 +216,6 @@ fn dim(c: Color32, enabled: bool) -> Color32 {
     }
 }
 
-/// Blurred box-shadow approximation: expanding translucent rounded rings.
-fn soft_shadow(ui: &Ui, rect: Rect, radius: u8, color: Color32, offset_y: f32, blur: f32, alpha: u8) {
-    super::soft_shadow(ui, rect, radius, color, offset_y, blur, alpha)
-}
-
 /// `.tools-card-header::before` — radial accent glow (circle, accent .16 at
 /// the centre, transparent at 70 % of the farthest-corner radius ≈ 83.5 px).
 /// Drawn as a vertex-coloured fan so the ramp stays smooth (72 stacked alpha
@@ -359,15 +354,6 @@ fn paint_btn(ui: &mut Ui, rect: Rect, b: &BtnSpec, p: &Palette, id: egui::Id) ->
     let painter = ui.painter();
     match b.kind {
         BtnKind::Primary => {
-            // box-shadow: 0 4px 12px accent(.18), hover 0 5px 16px (.24);
-            // the button's `opacity: .45` also fades its shadow.
-            let (dy, blur, alpha) = if hovered {
-                (5.0, 16.0, 61.0)
-            } else {
-                (4.0, 12.0, 46.0)
-            };
-            let alpha = if b.enabled { alpha } else { alpha * 0.45 };
-            soft_shadow(ui, rect, 9, p.accent, dy, blur, alpha as u8);
             let fill = if hovered {
                 mk::blend(p.accent, Color32::WHITE, 0.08)
             } else {

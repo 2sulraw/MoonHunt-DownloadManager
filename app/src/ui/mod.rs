@@ -2,6 +2,7 @@
 
 pub mod flags;
 pub mod icons;
+pub mod preview;
 pub mod shade;
 pub mod theme;
 pub mod tokens;

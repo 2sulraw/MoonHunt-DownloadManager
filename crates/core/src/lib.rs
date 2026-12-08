@@ -13,6 +13,7 @@ pub mod ctx;
 pub mod db;
 pub mod extension;
 pub mod fs_ops;
+pub mod github;
 pub mod hash;
 pub mod install_cancel;
 pub mod js_runtime;

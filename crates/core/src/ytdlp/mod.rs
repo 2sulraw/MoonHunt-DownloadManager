@@ -1706,6 +1706,43 @@ pub async fn scan_yt_formats(
             .lock()
             .map(|guard| guard.join("\n"))
             .unwrap_or_default();
+        let has_cookie_flag = meta_args
+            .iter()
+            .any(|a| a == "--cookies" || a == "--cookies-from-browser");
+        if has_cookie_flag {
+            // Stale extension cookies ("The page needs to be reloaded") or locked/missing
+            // browser cookie DBs can fail even on public videos; retry once without cookies.
+            let mut retry_args = Vec::with_capacity(meta_args.len());
+            let mut skip_next = false;
+            for a in &meta_args {
+                if skip_next {
+                    skip_next = false;
+                    continue;
+                }
+                if a == "--cookies" || a == "--cookies-from-browser" {
+                    skip_next = true;
+                    continue;
+                }
+                retry_args.push(a.clone());
+            }
+            let mut retry_cmd = if bin_path.exists() {
+                cmd_no_window(&bin_path.to_string_lossy())
+            } else {
+                cmd_no_window(yt_dlp_command_name())
+            };
+            retry_cmd
+                .args(&retry_args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Ok(out) = retry_cmd.output() {
+                if out.status.success() {
+                    let retry_stdout = String::from_utf8_lossy(&out.stdout);
+                    if let Ok(meta) = parse_first_json_object(&retry_stdout) {
+                        return build_scan_result(meta, &app);
+                    }
+                }
+            }
+        }
         println!("[âœ—] yt-dlp scan failed: {}", stderr);
         return Err(match friendly_yt_error(&stderr) {
             Some(f) => format!("{}\n\nDetails:\n{}", f, short_detail(&stderr)),
@@ -1718,6 +1755,13 @@ pub async fn scan_yt_formats(
         .map(|guard| guard.join("\n"))
         .unwrap_or_default();
     let meta: serde_json::Value = parse_first_json_object(&stdout)?;
+    build_scan_result(meta, &app)
+}
+
+fn build_scan_result(
+    meta: serde_json::Value,
+    app: &crate::ctx::AppHandle,
+) -> Result<serde_json::Value, String> {
 
     let mut formats: Vec<serde_json::Value> = Vec::new();
 
@@ -1945,7 +1989,7 @@ pub async fn scan_yt_formats(
     }
 
     // YouTube only sporadically lists native combined (video+audio) formats
-    // anymore â€” most videos expose just a low-res 360p combined stream plus
+    // anymore — most videos expose just a low-res 360p combined stream plus
     // separate video-only/audio-only tracks. Always offer a best-quality
     // combined option so the scan modal reliably has a video+audio choice.
     // `add_yt_download` translates this synthetic id into a bestvideo+bestaudio
@@ -1969,9 +2013,39 @@ pub async fn scan_yt_formats(
         }),
     );
 
+    let title = meta
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let thumbnail = meta
+        .get("thumbnail")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .or_else(|| {
+            meta.get("thumbnails")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.last())
+                .and_then(|t| t.get("url"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let uploader = meta
+        .get("uploader")
+        .or_else(|| meta.get("channel"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let duration = meta.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
+
     Ok(json!({
+        "title": title,
+        "thumbnail": thumbnail,
+        "uploader": uploader,
+        "duration": duration,
         "formats": formats,
-        "mergerAvailable": resolved_merger(&app).is_some(),
+        "mergerAvailable": resolved_merger(app).is_some(),
     }))
 }
 

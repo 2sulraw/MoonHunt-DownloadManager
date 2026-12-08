@@ -8,15 +8,19 @@ use std::fs;
 pub fn kill_aria2c() {
     #[cfg(target_os = "windows")]
     {
-        let _ = cmd_no_window("taskkill")
-            .args(["/IM", "aria2c.exe", "/F"])
-            .output();
+        for image in ["aria2-moonhunt.exe", "aria2c.exe"] {
+            let _ = cmd_no_window("taskkill")
+                .args(["/IM", image, "/F"])
+                .output();
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = std::process::Command::new("pkill")
-            .args(["-f", "aria2c"])
-            .output();
+        for pattern in ["aria2-moonhunt", "aria2c"] {
+            let _ = std::process::Command::new("pkill")
+                .args(["-f", pattern])
+                .output();
+        }
     }
 }
 
@@ -33,21 +37,32 @@ pub(crate) fn resolve_aria2c_bin() -> Result<std::path::PathBuf, String> {
     // Platform-specific candidates: bundled sidecar name, plain name, dev dir
     #[cfg(target_os = "windows")]
     let candidates = [
+        exe_dir.join("aria2-moonhunt-x86_64-pc-windows-msvc.exe"),
+        exe_dir.join("aria2-moonhunt.exe"),
+        manifest_dir.join("binaries").join("aria2-moonhunt.exe"),
         exe_dir.join("aria2c-x86_64-pc-windows-msvc.exe"),
         exe_dir.join("aria2c.exe"),
         manifest_dir.join("binaries").join("aria2c.exe"),
     ];
     #[cfg(target_os = "macos")]
     let candidates = [
+        exe_dir.join("aria2-moonhunt-x86_64-apple-darwin"),
+        exe_dir.join("aria2-moonhunt"),
+        manifest_dir.join("binaries").join("aria2-moonhunt"),
         exe_dir.join("aria2c-x86_64-apple-darwin"),
         exe_dir.join("aria2c"),
         manifest_dir.join("binaries").join("aria2c"),
     ];
     #[cfg(target_os = "linux")]
     let candidates = [
+        exe_dir.join("aria2-moonhunt-x86_64-unknown-linux-gnu"),
+        exe_dir.join("aria2-moonhunt"),
+        manifest_dir.join("binaries").join("aria2-moonhunt-x86_64-unknown-linux-gnu"),
+        manifest_dir.join("binaries").join("aria2-moonhunt"),
         exe_dir.join("aria2c-x86_64-unknown-linux-gnu"),
         exe_dir.join("aria2c"),
         manifest_dir.join("binaries").join("aria2c-x86_64-unknown-linux-gnu"),
+        std::path::PathBuf::from("/usr/lib/moonhunt/aria2-moonhunt"),
         std::path::PathBuf::from("/usr/lib/moonhunt/aria2c"),
     ];
 
@@ -58,11 +73,8 @@ pub(crate) fn resolve_aria2c_bin() -> Result<std::path::PathBuf, String> {
     // On Linux, also fall back to system PATH if no bundled binary was found.
     #[cfg(target_os = "linux")]
     let found = found.or_else(|| {
-        std::process::Command::new("which")
-            .arg("aria2c")
-            .output()
-            .ok()
-            .and_then(|o| {
+        for name in ["aria2-moonhunt", "aria2c"] {
+            if let Ok(o) = std::process::Command::new("which").arg(name).output() {
                 if o.status.success() {
                     let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
                     if !path.is_empty() {
@@ -70,8 +82,9 @@ pub(crate) fn resolve_aria2c_bin() -> Result<std::path::PathBuf, String> {
                         if p.exists() { return Some(p); }
                     }
                 }
-                None
-            })
+            }
+        }
+        None
     });
 
     found.ok_or_else(|| "aria2c binary not found".to_string())

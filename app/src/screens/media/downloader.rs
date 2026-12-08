@@ -37,7 +37,7 @@ pub enum Browser {
 }
 
 impl Browser {
-    fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Browser::Firefox => "firefox",
             Browser::Chrome => "chrome",
@@ -160,21 +160,33 @@ impl DlUi {
     }
 }
 
-/// `detected` — YouTube URL sniff (`/(?:youtube\.com\/watch\?v=|youtu\.be\/|
-/// youtube\.com\/shorts\/)/i`).
-fn detected(dl: &DlUi) -> Option<&'static str> {
-    if dl.url.is_empty() {
+/// `detected` — URL sniff for supported platforms (YouTube, X/Twitter).
+/// Returns `(label, is_supported)`.
+fn detected(dl: &DlUi) -> Option<(&'static str, bool)> {
+    let trimmed = dl.url.trim();
+    if trimmed.is_empty() {
         return None;
     }
-    let u = dl.url.to_lowercase();
+    let u = trimmed.to_lowercase();
     let is_yt = u.contains("youtube.com/watch?v=")
         || u.contains("youtu.be/")
         || u.contains("youtube.com/shorts/");
-    Some(if is_yt {
-        "YouTube"
-    } else {
-        "Unknown/unsupported"
-    })
+    if is_yt {
+        return Some(("YouTube", true));
+    }
+    let is_x = u.contains("://x.com/")
+        || u.contains(".x.com/")
+        || u.starts_with("x.com/")
+        || u.contains("://twitter.com/")
+        || u.contains(".twitter.com/")
+        || u.starts_with("twitter.com/")
+        || u.contains("fxtwitter.com/")
+        || u.contains("vxtwitter.com/")
+        || u.contains("fixupx.com/");
+    if is_x {
+        return Some(("X (Twitter)", true));
+    }
+    Some(("Unknown/unsupported", false))
 }
 
 // ── Font helpers ────────────────────────────────────────────────────────
@@ -356,20 +368,6 @@ fn nd_button(
     match kind {
         BtnKind::Primary => {
             let (c0, c1) = (p.accent, mk::blend(p.bg_card, p.accent, 0.85));
-            // `.nd-btn-primary`: `box-shadow 0 2px 6px rgba(accent,.2)`. CSS
-            // `opacity: .5` fades fill and shadow together, and an outer shadow
-            // is clipped to outside the border box — so erase the rings from
-            // under the (semi-transparent) fill before painting it.
-            super::soft_shadow(
-                ui,
-                rect,
-                10,
-                p.accent,
-                2.0,
-                6.0,
-                // The ring stack accumulates to ~2× the CSS alpha.
-                if enabled { 26 } else { 13 },
-            );
             painter.rect_filled(rect, CornerRadius::same(10), p.bg_card);
             // `opacity: .5` must halve *alpha* only — `gamma_multiply` also
             // scales the premultiplied RGB, which double-darkens the fill.
@@ -563,7 +561,7 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
             ui.set_width(w - 2.0);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             // t() before the &mut borrow below.
-            let sub_label = state.t("Paste a YouTube (or supported) URL to download.");
+            let sub_label = state.t("Paste a YouTube, X (Twitter), or supported URL to download.");
             let lang = state.settings.language.clone();
             let dl = &mut state.media.dl;
             dl.egui_ctx = Some(ui.ctx().clone());
@@ -613,6 +611,40 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                 sub_font,
                 p.text_muted,
             );
+            // Supported platform tags on the right of the header.
+            {
+                let tag_font = bold(10.0);
+                let mut rx = h.max.x - 16.0;
+                let cy = h.min.y + 14.0 + 18.0;
+                for (tag_label, tint) in [
+                    (crate::i18n::t(&lang, "X (Twitter)"), p.accent_strong),
+                    (crate::i18n::t(&lang, "YouTube"), p.status_error),
+                ] {
+                    let tw = text_width(ui, tag_label, tag_font.clone());
+                    let pw = 8.0 + tw + 8.0;
+                    let pill = Rect::from_min_size(pos2(rx - pw, cy - 10.0), vec2(pw, 20.0));
+                    ui.painter().rect_filled(
+                        pill,
+                        CornerRadius::same(100),
+                        mk::blend(p.bg_card, tint, 0.10),
+                    );
+                    ui.painter().rect_stroke(
+                        pill,
+                        CornerRadius::same(100),
+                        Stroke::new(1.0, mk::blend(p.bg_card, tint, 0.22)),
+                        StrokeKind::Inside,
+                    );
+                    draw_text(
+                        ui,
+                        pill.center(),
+                        Align2::CENTER_CENTER,
+                        tag_label,
+                        tag_font.clone(),
+                        tint,
+                    );
+                    rx -= pw + 6.0;
+                }
+            }
 
             // ── `.nd-divider` (margin: 0 16px) ───────────────────────────
             let d = row(ui, 1.0);
@@ -649,7 +681,7 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                     fid,
                     rect,
                     &mut dl.url,
-                    "https://www.youtube.com/watch?v=...",
+                    "https://www.youtube.com/watch?v=... or https://x.com/...",
                     (10, pad_r),
                     12.0,
                 ) {
@@ -688,8 +720,8 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
 
             ui.add_space(14.0);
 
-            // `.media-detected` chip (only when the URL sniffs as YouTube).
-            if let Some(label) = detected(dl) {
+            // `.media-detected` chip (shown when URL is entered).
+            if let Some((label, supported)) = detected(dl) {
                 let label = crate::i18n::t(&lang, label);
                 let (r, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
@@ -700,23 +732,28 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                     // padding 5/10 + icon 14 + gap 6 + 2px border.
                     vec2(10.0 + 14.0 + 6.0 + tw + 10.0 + 2.0, 26.0),
                 );
+                let (tint, icon) = if supported {
+                    (p.status_complete, "check_circle")
+                } else {
+                    (p.text_muted, "info")
+                };
                 ui.painter().rect_filled(
                     chip,
                     CornerRadius::same(100),
-                    mk::blend(p.bg_card, p.status_complete, 0.08),
+                    mk::blend(p.bg_card, tint, 0.08),
                 );
                 ui.painter().rect_stroke(
                     chip,
                     CornerRadius::same(100),
-                    Stroke::new(1.0, mk::blend(p.bg_card, p.status_complete, 0.18)),
+                    Stroke::new(1.0, mk::blend(p.bg_card, tint, 0.18)),
                     StrokeKind::Inside,
                 );
                 mi::paint_centered(
                     ui.painter(),
                     pos2(chip.min.x + 10.0 + 7.0, chip.center().y),
-                    "check_circle",
+                    icon,
                     14.0,
-                    p.status_complete,
+                    tint,
                 );
                 draw_text(
                     ui,
@@ -724,7 +761,7 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                     Align2::LEFT_CENTER,
                     label,
                     font,
-                    p.status_complete,
+                    tint,
                 );
                 ui.add_space(14.0);
             }
@@ -746,7 +783,7 @@ pub fn card(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                     ui,
                     pos2(r.min.x + 16.0, r.min.y + 8.0),
                     Align2::LEFT_CENTER,
-                    crate::i18n::t(&lang, "Firefox is recommended. Select your browser to use its cookies for YouTube access."),
+                    crate::i18n::t(&lang, "Firefox is recommended. Select your browser to use its cookies for YouTube & X (Twitter) access."),
                     regular(11.0),
                     p.text_dim,
                 );
@@ -1345,7 +1382,7 @@ fn modal_header(ui: &mut Ui, p: &Palette, act: &mut Option<ModalAct>, lang: &str
         ui,
         pos2(tx, top + title_h + 2.0 + sub_h / 2.0),
         Align2::LEFT_CENTER,
-        crate::i18n::t(lang, "Paste a YouTube (or supported) URL to download."),
+        crate::i18n::t(lang, "Paste a YouTube, X (Twitter), or supported URL to download."),
         sub_font,
         p.text_muted,
     );

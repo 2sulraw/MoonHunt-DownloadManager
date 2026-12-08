@@ -97,7 +97,12 @@ pub struct ProxySettings {
     /// Show raw diagnostics section in the download Details modal. Default off.
     #[serde(default)]
     pub show_download_diagnostics: bool,
+    /// Download card layout style: "legacy" or "new-look".
+    #[serde(default = "default_card_style")]
+    pub download_card_style: String,
 }
+
+fn default_card_style() -> String { "new-look".to_string() }
 
 fn default_true() -> bool { true }
 
@@ -153,6 +158,7 @@ impl Default for ProxySettings {
             search_preview_enabled: true,
             progress_engine: None,
             show_download_diagnostics: false,
+            download_card_style: default_card_style(),
         }
     }
 }

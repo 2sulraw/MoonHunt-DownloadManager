@@ -87,6 +87,13 @@ pub fn show(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     // so they stack above every other dialog.
     crate::download_dialogs::show(state, ctx, cctx);
 
+    // GitHub Mini Repo modal (opened by double-clicking a GitHub repo card).
+    crate::github_ui::show_repo_modal(state, ctx, cctx);
+    // GitHub Version/Source batch picker modal.
+    crate::github_ui::show_batch_download_modal(state, ctx, cctx);
+    // YouTube Format batch picker modal.
+    crate::youtube_ui::show_batch_download_modal(state, ctx, cctx);
+
     // `ClipboardToast` — `z-index: 9999`, fixed 100px above the bottom edge.
     crate::overlays::clipboard_toasts(state, ctx, cctx);
 }
@@ -907,7 +914,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 CornerRadius::same(10),
                                 p.hover_veil.gamma_multiply(0.5),
                             );
-                            let half = vec2((tr.width() - 8.0) / 2.0, 32.0);
+                            let half = vec2((tr.width() - 12.0) / 2.0, 32.0);
                             let t = ui.ctx().animate_value_with_time(
                                 egui::Id::unique("nd-tabs"),
                                 if state.nd_torrent_tab { 1.0 } else { 0.0 },
@@ -934,6 +941,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                             if tresp.clicked() {
                                 state.nd_torrent_tab = right_half;
                             }
+                            let tab_font = FontId::new(12.0, tokens::typography::semibold_family());
                             for (sel, name, icon) in [
                                 (0.0, state.t("URL"), "link"),
                                 (1.0, state.t("Torrent"), "bolt"),
@@ -954,18 +962,26 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 } else {
                                     p.text_dim
                                 };
+                                let tw = ui
+                                    .painter()
+                                    .layout_no_wrap(name.to_owned(), tab_font.clone(), col)
+                                    .size()
+                                    .x;
+                                let icon_w = 15.0;
+                                let gap = 6.0;
+                                let start_x = b.center().x - (icon_w + gap + tw) * 0.5;
                                 mi::paint_centered(
                                     ui.painter(),
-                                    pos2(b.center().x - 24.0, b.center().y),
+                                    pos2(start_x + icon_w * 0.5, b.center().y),
                                     icon,
-                                    15.0,
+                                    icon_w,
                                     col,
                                 );
                                 ui.painter().text(
-                                    pos2(b.center().x + 6.0, b.center().y),
-                                    Align2::CENTER_CENTER,
+                                    pos2(start_x + icon_w + gap, b.center().y),
+                                    Align2::LEFT_CENTER,
                                     name,
-                                    FontId::new(12.0, tokens::typography::semibold_family()),
+                                    tab_font.clone(),
                                     col,
                                 );
                             }
@@ -974,7 +990,13 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                             ui.add_space(12.0);
                             match tab {
                                 NdTab::Link => {
-                                    nd_section_row(ui, &p, state.t("Source"), host.as_deref());
+                                    let is_gh_repo = moonhunt_core::github::parse_github_repo_url(&state.add_url).is_some();
+                                    let badge = if is_gh_repo {
+                                        Some(state.t("GitHub Repo"))
+                                    } else {
+                                        host.as_deref()
+                                    };
+                                    nd_section_row(ui, &p, state.t("Source"), badge);
                                     let url_ph = state.t("https://... or any direct download link");
                                     nd_input(
                                         ui,
@@ -1073,6 +1095,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 }
                                 NdTab::Torrent => {
                                     nd_section_row(ui, &p, state.t("Torrent Source"), Some(state.t("BitTorrent")));
+                                    ui.add_space(6.0);
                                     nd_field_label(
                                         ui,
                                         &p,
@@ -1080,10 +1103,11 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                         state.t("Torrent Files"),
                                         Some(state.t("(optional if magnet)")),
                                     );
+                                    ui.add_space(6.0);
 
                                     // Dropzone
                                     let filled = !state.nd_torrents.is_empty();
-                                    let dz = nd_row(ui, 100.0);
+                                    let dz = nd_row(ui, 76.0);
                                     let dz_rr = ui.interact(
                                         dz,
                                         egui::Id::unique("nd-dropzone"),
@@ -1116,49 +1140,49 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                     if filled {
                                         mi::paint_centered(
                                             ui.painter(),
-                                            pos2(dz.center().x, dz.min.y + 31.0),
+                                            pos2(dz.center().x, dz.min.y + 22.0),
                                             "insert_drive_file",
-                                            26.0,
+                                            22.0,
                                             icon_col,
                                         );
                                         ui.painter().text(
-                                            pos2(dz.center().x, dz.min.y + 56.0),
+                                            pos2(dz.center().x, dz.min.y + 44.0),
                                             Align2::CENTER_CENTER,
                                             state.t_of(&format!(
                                                 "{} {}",
                                                 state.nd_torrents.len(),
                                                 state.raw("torrent files selected")
                                             )),
-                                            FontId::new(12.5, tokens::typography::semibold_family()),
+                                            FontId::new(12.0, tokens::typography::semibold_family()),
                                             p.accent_strong,
                                         );
                                         ui.painter().text(
-                                            pos2(dz.center().x, dz.min.y + 76.0),
+                                            pos2(dz.center().x, dz.min.y + 60.0),
                                             Align2::CENTER_CENTER,
                                             state.t("Click to add more or drop more"),
-                                            FontId::new(11.0, egui::FontFamily::default()),
+                                            FontId::new(10.5, egui::FontFamily::default()),
                                             p.text_dim,
                                         );
                                     } else {
                                         mi::paint_centered(
                                             ui.painter(),
-                                            pos2(dz.center().x, dz.min.y + 31.0),
+                                            pos2(dz.center().x, dz.min.y + 22.0),
                                             "file_download",
-                                            26.0,
+                                            22.0,
                                             icon_col,
                                         );
                                         ui.painter().text(
-                                            pos2(dz.center().x, dz.min.y + 56.0),
+                                            pos2(dz.center().x, dz.min.y + 44.0),
                                             Align2::CENTER_CENTER,
                                             state.t("Drop .torrent files here"),
-                                            FontId::new(12.5, tokens::typography::semibold_family()),
+                                            FontId::new(12.0, tokens::typography::semibold_family()),
                                             p.text_muted,
                                         );
                                         ui.painter().text(
-                                            pos2(dz.center().x, dz.min.y + 76.0),
+                                            pos2(dz.center().x, dz.min.y + 60.0),
                                             Align2::CENTER_CENTER,
                                             state.t("or click to browse (multi-select)"),
-                                            FontId::new(11.0, egui::FontFamily::default()),
+                                            FontId::new(10.5, egui::FontFamily::default()),
                                             p.text_dim,
                                         );
                                     }
@@ -1169,6 +1193,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                     // Torrent cards
                                     let select_all = state.t("SELECT ALL");
                                     for i in 0..state.nd_torrents.len() {
+                                        ui.add_space(8.0);
                                         let t = &mut state.nd_torrents[i];
                                         let head_h = 34.0;
                                         let body_h = if t.loading || !t.error.is_empty() {
@@ -1467,6 +1492,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                     }
 
                                     // Magnet field + hint
+                                    ui.add_space(10.0);
                                     nd_field_label(
                                         ui,
                                         &p,
@@ -1474,6 +1500,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                         state.t("Magnet Link"),
                                         Some(state.t("(optional if file)")),
                                     );
+                                    ui.add_space(6.0);
                                     nd_input(
                                         ui,
                                         &p,
@@ -1483,6 +1510,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                         Some("close"),
                                         false,
                                     );
+                                    ui.add_space(6.0);
                                     nd_hint(
                                         ui,
                                         &p,
@@ -2124,7 +2152,11 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                     let (add_label, add_icon) = if adding {
                         (state.t("Starting..."), "hourglass_top")
                     } else if matches!(tab, NdTab::Link) {
-                        (state.t("Start Download"), "cloud_download")
+                        if moonhunt_core::github::parse_github_repo_url(&state.add_url).is_some() {
+                            (state.t("Add Repository"), "code")
+                        } else {
+                            (state.t("Start Download"), "cloud_download")
+                        }
                     } else {
                         (state.t("Add Torrent"), "bolt")
                     };
@@ -2449,39 +2481,77 @@ fn nd_checkbox(ui: &mut Ui, p: &Palette, rect: Rect, on: bool, id: &str) -> bool
     rr.clicked()
 }
 
-/// Dashed rectangle (`.nd-dropzone` border — egui strokes are solid, so the
-/// dashes are drawn as short segments).
+/// Dashed rounded rectangle (`.nd-dropzone` / empty-state border — egui strokes
+/// are solid, so the perimeter is sampled as a rounded-rect polyline and dashed
+/// by arc length).
 fn nd_dashed_rect(painter: &egui::Painter, r: Rect, color: Color32, thickness: f32) {
-    let (dash, gap) = (5.0_f32, 4.0_f32);
-    let mut x = r.min.x;
-    while x < r.max.x {
-        let w = (x + dash).min(r.max.x) - x;
-        painter.rect_filled(
-            Rect::from_min_size(pos2(x, r.min.y), vec2(w, thickness)),
-            CornerRadius::same(0),
-            color,
-        );
-        painter.rect_filled(
-            Rect::from_min_size(pos2(x, r.max.y - thickness), vec2(w, thickness)),
-            CornerRadius::same(0),
-            color,
-        );
-        x += dash + gap;
+    let inset = r.shrink(thickness * 0.5);
+    if inset.width() <= 0.0 || inset.height() <= 0.0 {
+        return;
     }
-    let mut y = r.min.y;
-    while y < r.max.y {
-        let h = (y + dash).min(r.max.y) - y;
-        painter.rect_filled(
-            Rect::from_min_size(pos2(r.min.x, y), vec2(thickness, h)),
-            CornerRadius::same(0),
-            color,
-        );
-        painter.rect_filled(
-            Rect::from_min_size(pos2(r.max.x - thickness, y), vec2(thickness, h)),
-            CornerRadius::same(0),
-            color,
-        );
-        y += dash + gap;
+    let rad = 10.0_f32.min(inset.width() * 0.5).min(inset.height() * 0.5);
+    let steps = 6_usize;
+    let mut pts = Vec::with_capacity(steps * 4 + 5);
+    let corners = [
+        // (center, start_angle, end_angle) clockwise around the rect
+        (pos2(inset.max.x - rad, inset.min.y + rad), -std::f32::consts::FRAC_PI_2, 0.0),
+        (pos2(inset.max.x - rad, inset.max.y - rad), 0.0, std::f32::consts::FRAC_PI_2),
+        (pos2(inset.min.x + rad, inset.max.y - rad), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (pos2(inset.min.x + rad, inset.min.y + rad), std::f32::consts::PI, 3.0 * std::f32::consts::FRAC_PI_2),
+    ];
+    for (c, a0, a1) in corners {
+        for i in 0..=steps {
+            let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+            pts.push(pos2(c.x + rad * a.cos(), c.y + rad * a.sin()));
+        }
+    }
+    if let Some(&first) = pts.first() {
+        pts.push(first);
+    }
+
+    let (dash, gap) = (5.0_f32, 4.0_f32);
+    let stroke = egui::Stroke::new(thickness, color);
+    let mut drawing = true;
+    let mut rem = dash;
+    let mut cur_dash: Vec<egui::Pos2> = Vec::new();
+
+    for seg in pts.windows(2) {
+        let mut a = seg[0];
+        let b = seg[1];
+        let mut seg_len = a.distance(b);
+        if seg_len < 1e-4 {
+            continue;
+        }
+        let dir = (b - a) / seg_len;
+        while seg_len > 1e-4 {
+            if drawing && cur_dash.is_empty() {
+                cur_dash.push(a);
+            }
+            if seg_len >= rem {
+                let next = a + dir * rem;
+                if drawing {
+                    cur_dash.push(next);
+                    if cur_dash.len() >= 2 {
+                        painter.add(egui::Shape::line(std::mem::take(&mut cur_dash), stroke));
+                    } else {
+                        cur_dash.clear();
+                    }
+                }
+                a = next;
+                seg_len -= rem;
+                drawing = !drawing;
+                rem = if drawing { dash } else { gap };
+            } else {
+                if drawing {
+                    cur_dash.push(b);
+                }
+                rem -= seg_len;
+                seg_len = 0.0;
+            }
+        }
+    }
+    if cur_dash.len() >= 2 {
+        painter.add(egui::Shape::line(cur_dash, stroke));
     }
 }
 
@@ -2819,6 +2889,38 @@ fn nd_submit(state: &mut UiState, cctx: &Ctx, tab: NdTab) {
 fn nd_submit_url(state: &mut UiState, cctx: &Ctx) {
     if state.add_url.trim().is_empty() {
         state.toast(false, "Please enter a download URL");
+        return;
+    }
+    // GitHub repository URLs (e.g. https://github.com/Lemxy/WinRust) are added
+    // as static-phase repository cards rather than immediately starting an aria2
+    // download.
+    if let Some((owner, repo)) = moonhunt_core::github::parse_github_repo_url(&state.add_url) {
+        let save_dir = {
+            let p = state.nd_path.trim().to_owned();
+            if p.is_empty() {
+                state.settings.download_location.clone()
+            } else {
+                p
+            }
+        };
+        crate::github_ui::add_or_focus_repo(state, cctx, owner, repo, save_dir);
+        state.nd_reset();
+        state.show_new_download = false;
+        return;
+    }
+    if crate::youtube_ui::is_youtube_url(&state.add_url) {
+        let save_dir = {
+            let p = state.nd_path.trim().to_owned();
+            if p.is_empty() {
+                state.settings.download_location.clone()
+            } else {
+                p
+            }
+        };
+        let url = state.add_url.trim().to_owned();
+        crate::youtube_ui::add_or_focus_youtube(state, cctx, url, save_dir);
+        state.nd_reset();
+        state.show_new_download = false;
         return;
     }
     if state.nd_cat_enabled && state.nd_cat_mode == 2 && state.nd_cat_selected.trim().is_empty() {
@@ -5530,7 +5632,10 @@ fn dm_general(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cw: f32
             p.accent_strong,
             mk::blend(p.bg_card, p.accent, 0.08),
         );
-        dm_pill(ui, pos2(td.min.x, td.center().y), "1", &pill);
+        // Live aria2 connection count (`connections` from tellActive/tellStatus);
+        // 0 once the transfer stops. This was previously a hardcoded "1".
+        let n = if active { vm.connections.unwrap_or(0) } else { 0 };
+        dm_pill(ui, pos2(td.min.x, td.center().y), &n.to_string(), &pill);
     }
     {
         let (_, td) = dm_tr(ui, p, cw, state.t("Priority"), DM_ROW_H_CHIP, false, false);

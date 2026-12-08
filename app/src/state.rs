@@ -19,6 +19,12 @@ pub enum DlEntry {
     Download {
         gid: String,
     },
+    GitHubRepo {
+        id: String,
+    },
+    YouTubeCard {
+        id: String,
+    },
 }
 
 /// One `pendingGroupDownloads` row of the group Downloads sub-modal: a URL
@@ -801,6 +807,14 @@ pub struct UiState {
     pub manual_layout: Vec<String>,
     /// ── Groups (ported `useGroups.ts`) ───────────────────────────────────────
     pub groups: Vec<crate::groups::DownloadGroup>,
+    /// ── GitHub Repositories (static-phase repo cards & mini repo modal) ─────
+    pub github_repos: Vec<crate::github_ui::GitHubRepoCard>,
+    pub youtube_cards: Vec<crate::youtube_ui::YouTubeCard>,
+    pub yt_batch_modal_id: Option<String>,
+    pub yt_batch_checked: std::collections::HashSet<String>,
+    pub gh_modal_repo_id: Option<String>,
+    pub gh_batch_modal_repo_id: Option<String>,
+    pub gh_batch_checked: std::collections::HashSet<String>,
     /// Create-group dialog (`showCreateGroupDialog`).
     pub g_create_open: bool,
     pub g_create_name: String,
@@ -982,7 +996,7 @@ impl NdTorrentFile {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Screen { Home, Downloads, Media, Addon, Settings }
+pub enum Screen { Home, Downloads, #[allow(dead_code)] Media, Addon, Settings }
 
 /// Settings categories (8 panes of the old settings sidebar).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -994,6 +1008,7 @@ pub enum SettingsCat {
     Torrent,
     Network,
     Extension,
+    Media,
     Appearance,
     Performance,
 }
@@ -1177,6 +1192,13 @@ impl Default for UiState {
             custom_order: Vec::new(),
             manual_layout: Vec::new(),
             groups: crate::groups::load_groups(),
+            github_repos: crate::github_ui::load_all(),
+            youtube_cards: crate::youtube_ui::load_all(),
+            yt_batch_modal_id: None,
+            yt_batch_checked: std::collections::HashSet::new(),
+            gh_modal_repo_id: None,
+            gh_batch_modal_repo_id: None,
+            gh_batch_checked: std::collections::HashSet::new(),
             g_create_open: false,
             g_create_name: String::new(),
             g_create_color: 0,
@@ -1416,6 +1438,8 @@ impl UiState {
             .map(|e| match e {
                 DlEntry::Group { id, .. } => group_layout_key(id),
                 DlEntry::Download { gid } => download_layout_key(gid),
+                DlEntry::GitHubRepo { id } => download_layout_key(id),
+                DlEntry::YouTubeCard { id } => download_layout_key(id),
             })
             .collect();
     }
@@ -1430,14 +1454,15 @@ impl UiState {
             self.sort_downloads();
             self.custom_order = self.downloads.iter().map(|d| d.gid.clone()).collect();
         }
-        if !swap_in(&mut self.custom_order, gid, target) {
-            return;
-        }
-        layout_swap(
+        let swapped_layout = layout_swap(
             &mut self.manual_layout,
             &download_layout_key(gid),
             &download_layout_key(target),
         );
+        let swapped_custom = swap_in(&mut self.custom_order, gid, target);
+        if !swapped_layout && !swapped_custom {
+            return;
+        }
         self.sort = SortKey::Manual;
         self.sort_downloads();
     }
@@ -1505,12 +1530,54 @@ impl UiState {
                 date_added,
             });
         }
+        let yt_tracked: std::collections::HashSet<&str> = self
+            .youtube_cards
+            .iter()
+            .flat_map(|c| c.tracked_gids.iter().map(|s| s.as_str()))
+            .collect();
         for d in &visible {
-            if !member_gids.contains(d.gid.as_str()) {
+            if !member_gids.contains(d.gid.as_str()) && !yt_tracked.contains(d.gid.as_str()) {
                 items.push(DlEntry::Download {
                     gid: d.gid.clone(),
                 });
             }
+        }
+        let q = self.search.trim().to_ascii_lowercase();
+        for r in &self.github_repos {
+            let show_filter = match self.filter {
+                Filter::All => true,
+                Filter::Downloading => r.source_dl.is_some() || r.release_dl.is_some(),
+                Filter::Completed => !r.history.is_empty(),
+            };
+            if !show_filter {
+                continue;
+            }
+            if !q.is_empty() {
+                let full = format!("{}/{}", r.owner, r.repo).to_ascii_lowercase();
+                if !full.contains(&q) && !r.url.to_ascii_lowercase().contains(&q) {
+                    continue;
+                }
+            }
+            items.push(DlEntry::GitHubRepo { id: r.id.clone() });
+        }
+        for c in &self.youtube_cards {
+            let show_filter = match self.filter {
+                Filter::All => true,
+                Filter::Downloading => c.active_gid.is_some() || c.starting,
+                Filter::Completed => !c.history.is_empty(),
+            };
+            if !show_filter {
+                continue;
+            }
+            if !q.is_empty() {
+                let t = c.title.to_ascii_lowercase();
+                let u = c.url.to_ascii_lowercase();
+                let up = c.uploader.to_ascii_lowercase();
+                if !t.contains(&q) && !u.contains(&q) && !up.contains(&q) {
+                    continue;
+                }
+            }
+            items.push(DlEntry::YouTubeCard { id: c.id.clone() });
         }
 
         // Sort keys are computed once per entry: the old closures rescanned
@@ -1518,6 +1585,10 @@ impl UiState {
         // a frame at 3k rows. `to_lowercase` now runs once per entry, too.
         let by_gid: std::collections::HashMap<&str, &DownloadVm> =
             self.downloads.iter().map(|d| (d.gid.as_str(), d)).collect();
+        let by_gh: std::collections::HashMap<&str, &crate::github_ui::GitHubRepoCard> =
+            self.github_repos.iter().map(|r| (r.id.as_str(), r)).collect();
+        let by_yt: std::collections::HashMap<&str, &crate::youtube_ui::YouTubeCard> =
+            self.youtube_cards.iter().map(|c| (c.id.as_str(), c)).collect();
         let key = |e: &DlEntry| -> (String, i64, u64) {
             match e {
                 DlEntry::Group {
@@ -1540,6 +1611,36 @@ impl UiState {
                     .get(gid.as_str())
                     .map(|d| (d.filename.to_lowercase(), d.added_at, d.total))
                     .unwrap_or_default(),
+                DlEntry::GitHubRepo { id } => by_gh
+                    .get(id.as_str())
+                    .map(|r| {
+                        let name = format!("{}/{}", r.owner, r.repo).to_lowercase();
+                        let size = r
+                            .info
+                            .as_ref()
+                            .and_then(|i| i.releases.get(r.selected_release_idx))
+                            .and_then(|rel| rel.assets.get(r.selected_asset_idx))
+                            .map(|a| a.size)
+                            .unwrap_or(0);
+                        (name, r.added_at as i64, size)
+                    })
+                    .unwrap_or_default(),
+                DlEntry::YouTubeCard { id } => by_yt
+                    .get(id.as_str())
+                    .map(|c| {
+                        let name = if c.title.is_empty() {
+                            c.url.to_lowercase()
+                        } else {
+                            c.title.to_lowercase()
+                        };
+                        let size = c
+                            .formats
+                            .get(c.selected_format_idx)
+                            .and_then(|f| f.filesize)
+                            .unwrap_or(0);
+                        (name, c.added_at as i64, size)
+                    })
+                    .unwrap_or_default(),
             }
         };
         let mut keyed: Vec<((String, i64, u64), DlEntry)> =
@@ -1560,6 +1661,8 @@ impl UiState {
                         let k = match e {
                             DlEntry::Group { id, .. } => group_layout_key(id),
                             DlEntry::Download { gid } => download_layout_key(gid),
+                            DlEntry::GitHubRepo { id } => download_layout_key(id),
+                            DlEntry::YouTubeCard { id } => download_layout_key(id),
                         };
                         slot.get(k.as_str()).copied().unwrap_or(usize::MAX)
                     });
