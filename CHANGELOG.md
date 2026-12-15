@@ -18,7 +18,7 @@
 - Added **Compact List** mode, a right-click context menu (open folder, change save location, clear card history), and top-bar search support for YouTube cards.
 
 ### 3. `aria2-moonhunt` Engine, BitTorrent & Proxy Improvements
-- Replaced the stock Windows `aria2c.exe` sidecar with **`aria2-moonhunt.exe`** (bundled automatically next to `moonhunt.exe` by `app/build.rs` and packaged in the NSIS installer) and displayed its version in **Settings → Aria2c**.
+- Replaced the stock Windows `aria2c.exe` sidecar with **`aria2-moonhunt.exe` (`v1.0.2`)** (bundled automatically next to `moonhunt.exe` by `app/build.rs` and packaged in the NSIS installer) and displayed its version in **Settings → Aria2c**.
 - Enabled native **HTTP and SOCKS5** `--all-proxy` support in `aria2-moonhunt` (including BitTorrent TCP peer connections).
 - Added BitTorrent peer-discovery flags (`--enable-dht`, `--enable-dht6`, bootstrap DHT nodes, `--bt-enable-lpd=true`, `--enable-peer-exchange=true`) and metadata persistence (`--bt-save-metadata=true`, `--bt-load-saved-metadata=true`).
 - Added automatic `.torrent` detection for HTTP/HTTPS URLs (such as Arch Linux torrent links) via URL probing and `Content-Disposition` headers, plus `.torrent` / magnet handling in the browser-extension pending flow.
