@@ -70,7 +70,19 @@ pub fn spawn_poller(app: AppHandle) {
             let mut last_json = String::new();
             let mut last_stopped: Vec<Value> = Vec::new();
             let mut last_live_stats: Vec<(String, u32, Option<u64>)> = Vec::new();
-            let mut retried_gids: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut last_live_logs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            let mut retried_gids: std::collections::HashSet<String> = crate::db::get_all_downloads_from_db(app_handle.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|row| {
+                    let st = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                    if matches!(st, "error" | "complete" | "cancelled") {
+                        row.get("gid").and_then(|v| v.as_str()).map(str::to_owned)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             // Gids whose terminal state has already been persisted this run,
             // so a stopped transfer is written to the DB exactly once. The DB â€”
             // not the frontend â€” is the durable source for "was this completed".
@@ -114,7 +126,7 @@ pub fn spawn_poller(app: AppHandle) {
                     Err(_) => continue,
                 };
                 let mut fetched_stopped = include_stopped;
-                let result = rt.block_on(async {
+                let mut result = rt.block_on(async {
                     let (active, waiting) = futures_util::future::join(
                         client.tell_active(),
                         client.tell_waiting(0, 100),
@@ -173,6 +185,28 @@ pub fn spawn_poller(app: AppHandle) {
                 // poller is the authority here because aria2 only reports a
                 // task as complete once it leaves the active list, and that
                 // is exactly the event the DB needs to record.
+                fn is_followed_metadata(item: &Value) -> bool {
+                    let has_followed = item
+                        .get("followedBy")
+                        .and_then(|v| v.as_array())
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false);
+                    if has_followed {
+                        return true;
+                    }
+                    let status = item.get("status").and_then(|s| s.as_str()).unwrap_or("");
+                    let err_code = item.get("errorCode").and_then(|s| s.as_str()).unwrap_or("");
+                    let path = item
+                        .get("files")
+                        .and_then(|f| f.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|f| f.get("path"))
+                        .and_then(|p| p.as_str())
+                        .unwrap_or("");
+                    path.contains("[METADATA]")
+                        && (status == "complete" || (status == "error" && err_code == "12"))
+                }
+
                 fn persist_terminal_row(
                     app_handle: &crate::ctx::AppHandle,
                     item: &Value,
@@ -181,6 +215,11 @@ pub fn spawn_poller(app: AppHandle) {
                 ) {
                     let Some(gid) = item.get("gid").and_then(|v| v.as_str()) else { return };
                     if persisted.contains(gid) || cancelled.contains(&gid.to_string()) {
+                        return;
+                    }
+                    if is_followed_metadata(item) {
+                        let _ = crate::db::remove_download_from_db(app_handle.clone(), gid.to_string());
+                        persisted.insert(gid.to_string());
                         return;
                     }
                     let status = item.get("status").and_then(|v| v.as_str()).unwrap_or("");
@@ -203,18 +242,35 @@ pub fn spawn_poller(app: AppHandle) {
                     let path = file
                         .and_then(|f| f.get("path").and_then(|p| p.as_str()))
                         .map(|p| p.to_string());
-                    let first_uri = file
+                    let mut first_uri = file
                         .and_then(|f| f.get("uris").and_then(|u| u.as_array()))
                         .and_then(|uris| uris.first())
                         .and_then(|u| u.get("uri").and_then(|v| v.as_str()))
                         .unwrap_or("")
                         .to_string();
+                    if first_uri.is_empty() {
+                        if let Ok(Some(rec)) = crate::db::get_download_by_gid(app_handle.clone(), gid.to_string()) {
+                            if let Some(u) = rec.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                                first_uri = u.to_string();
+                            }
+                        }
+                    }
+                    if first_uri.is_empty() {
+                        if let Some(hash) = item.get("infoHash").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                            first_uri = format!("magnet:?xt=urn:btih:{hash}");
+                        }
+                    }
                     let total = aria2_u64(item.get("totalLength"));
                     let now_ms = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_millis() as i64;
 
+                    let is_torrent = item.get("bittorrent").is_some()
+                        || item.get("infoHash").is_some()
+                        || first_uri.to_lowercase().starts_with("magnet:")
+                        || first_uri.to_lowercase().ends_with(".torrent")
+                        || first_uri.to_lowercase().contains("/torrent/");
                     let record = DownloadRecord {
                         gid: gid.to_string(),
                         filename,
@@ -225,7 +281,7 @@ pub fn spawn_poller(app: AppHandle) {
                         added_at: now_ms,
                         path,
                         connections: Some(1),
-                        source: Some("aria2".to_string()),
+                        source: Some(if is_torrent { "torrent" } else { "aria2" }.to_string()),
                         ytdlp_token: None,
                         proxy: None,
                         size_bytes: Some(total),
@@ -282,20 +338,39 @@ pub fn spawn_poller(app: AppHandle) {
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_millis() as i64;
+                        let is_seeder = item
+                            .get("seeder")
+                            .and_then(|v| v.as_str().map(|s| s == "true").or_else(|| v.as_bool()))
+                            .unwrap_or(false);
+                        let is_torrent = item.get("bittorrent").is_some() || item.get("infoHash").is_some();
+                        let db_st = if st == "active" && is_seeder { "seeding" } else { st };
+                        let mut sync_url = item.get("files").and_then(|f| f.as_array()).and_then(|a| a.first())
+                            .and_then(|f| f.get("uris").and_then(|u| u.as_array()).and_then(|u| u.first()))
+                            .and_then(|u| u.get("uri").and_then(|v| v.as_str())).unwrap_or("").to_string();
+                        if sync_url.is_empty() {
+                            if let Ok(Some(rec)) = crate::db::get_download_by_gid(app_handle.clone(), gid.to_string()) {
+                                if let Some(u) = rec.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                                    sync_url = u.to_string();
+                                }
+                            }
+                        }
+                        if sync_url.is_empty() {
+                            if let Some(hash) = item.get("infoHash").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                                sync_url = format!("magnet:?xt=urn:btih:{hash}");
+                            }
+                        }
                         let _ = crate::db::upsert_download(app_handle.clone(), crate::state::DownloadRecord {
                             gid: gid.to_string(),
                             filename: filename.to_string(),
-                            url: item.get("files").and_then(|f| f.as_array()).and_then(|a| a.first())
-                                .and_then(|f| f.get("uris").and_then(|u| u.as_array()).and_then(|u| u.first()))
-                                .and_then(|u| u.get("uri").and_then(|v| v.as_str())).unwrap_or("").to_string(),
+                            url: sync_url,
                             size: display,
-                            status: "active".to_string(),
-                            progress,
+                            status: db_st.to_string(),
+                            progress: if is_seeder { 100 } else { progress },
                             added_at: now_ms,
                             path: item.get("files").and_then(|f| f.as_array()).and_then(|a| a.first())
                                 .and_then(|f| f.get("path").and_then(|p| p.as_str())).map(|s| s.to_string()),
                             connections: item.get("connections").and_then(|v| v.as_str()).and_then(|s| s.parse::<i32>().ok()).or_else(|| item.get("connections").and_then(|v| v.as_i64().map(|n| n as i32))),
-                            source: Some("aria2".to_string()),
+                            source: Some(if is_torrent { "torrent" } else { "aria2" }.to_string()),
                             ytdlp_token: None,
                             proxy: None,
                             size_bytes: Some(total),
@@ -330,19 +405,35 @@ pub fn spawn_poller(app: AppHandle) {
                         .lock()
                         .map(|g| g.keys().cloned().collect())
                         .unwrap_or_default();
+                    let live_reqwest_gids: std::collections::HashSet<String> = app_handle
+                        .state()
+                        .active_reqwest_downloads
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
                     let mut orphan_persisted: Vec<String> = Vec::new();
                     let db_rows = orphan_scan_rows.clone().unwrap_or_default();
                     for row in db_rows {
                         let Some(gid) = row.get("gid").and_then(|v| v.as_str()) else { continue };
+                        let fname = row.get("filename").and_then(|v| v.as_str()).unwrap_or("");
+                        let fpath = row.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                        if fname.contains("[METADATA]") || fpath.contains("[METADATA]") {
+                            continue;
+                        }
                         if cancelled_gids.contains(&gid.to_string())
                             || live_gid_set.contains(gid)
                             || live_yt_gids.contains(gid)
+                            || live_reqwest_gids.contains(gid)
                             || orphan_persisted.iter().any(|g| g == gid)
                         {
                             continue;
                         }
                         let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-                        if status == "active" || status == "paused" || status == "waiting" {
+                        let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
+                        if source == "reqwest" && status == "paused" {
+                            continue;
+                        }
+                        if status == "active" || status == "paused" || status == "waiting" || status == "seeding" {
                             let filename = row.get("filename").and_then(|v| v.as_str()).unwrap_or("").to_string();
                             let url = row.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
                             let stored_path = row.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -368,6 +459,34 @@ pub fn spawn_poller(app: AppHandle) {
                             // instead of erroring it as a broken partial.
                             if !resumable {
                                 let full_file = std::path::Path::new(&dir).join(&filename);
+                                if source == "reqwest" {
+                                    // Interrupted reqwest transfer: mark paused if partial exists so
+                                    // the user can Resume via Range, rather than falsely marking complete.
+                                    let next_status = if !filename.is_empty() && full_file.exists() {
+                                        "paused"
+                                    } else {
+                                        "error"
+                                    };
+                                    let updated = DownloadRecord {
+                                        gid: gid.to_string(),
+                                        filename: filename.clone(),
+                                        url,
+                                        size: row.get("size").and_then(|v| v.as_str()).unwrap_or("0").to_string(),
+                                        status: next_status.to_string(),
+                                        progress: row.get("progress").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                                        added_at: row.get("added_at").and_then(|v| v.as_i64()).unwrap_or(0),
+                                        path: Some(full_file.to_string_lossy().to_string()),
+                                        connections: row.get("connections").and_then(|v| v.as_i64()).map(|n| n as i32),
+                                        source: Some("reqwest".to_string()),
+                                        ytdlp_token: row.get("ytdlp_token").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                                        proxy: row.get("proxy").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                                        size_bytes: None,
+                                    };
+                                    if crate::db::upsert_download(app_handle.clone(), updated).is_ok() {
+                                        orphan_persisted.push(gid.to_string());
+                                    }
+                                    continue;
+                                }
                                 if !filename.is_empty() && full_file.exists() {
                                     crate::logln!("[aria2] Orphan {} ({}) has complete file on disk â€” healing to complete", gid, filename);
                                     let healed = DownloadRecord {
@@ -485,6 +604,34 @@ pub fn spawn_poller(app: AppHandle) {
                     }
                 }
 
+                // Enrich active BitTorrent items with real handshake-completed peer
+                // and leecher counts from `aria2.getPeers`, because aria2's
+                // `connections` field counts half-open/attempted outbound sockets
+                // rather than actual BitTorrent peers.
+                for item in result.iter_mut() {
+                    let is_bt = item.get("bittorrent").is_some() || item.get("infoHash").is_some();
+                    let st = item.get("status").and_then(|s| s.as_str()).unwrap_or("");
+                    if is_bt && st == "active" {
+                        if let Some(gid) = item.get("gid").and_then(|v| v.as_str()).map(str::to_owned) {
+                            if let Ok(peers) = rt.block_on(client.get_peers(&gid)) {
+                                let connected_peers = peers.len() as u64;
+                                let leechers = peers
+                                    .iter()
+                                    .filter(|p| {
+                                        p.get("seeder")
+                                            .and_then(|v| v.as_str().map(|s| s == "true").or_else(|| v.as_bool()))
+                                            != Some(true)
+                                    })
+                                    .count() as u64;
+                                if let Some(obj) = item.as_object_mut() {
+                                    obj.insert("connectedPeers".to_string(), Value::from(connected_peers));
+                                    obj.insert("leechers".to_string(), Value::from(leechers));
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Live stats (connections + remaining time) change often,
                 // so push a tiny payload on every change instead of waiting
                 // for the full snapshot to differ. Both reuse this poll.
@@ -545,6 +692,11 @@ pub fn spawn_poller(app: AppHandle) {
                     for item in &result {
                         let st = item.get("status").and_then(|s| s.as_str()).unwrap_or("");
                         if st != "active" { continue; }
+                        let is_seeding = item
+                            .get("seeder")
+                            .and_then(|v| v.as_str().map(|s| s == "true").or_else(|| v.as_bool()))
+                            .unwrap_or(false);
+                        if is_seeding { continue; }
                         let Some(gid) = item.get("gid").and_then(|v| v.as_str()) else { continue };
                         if cancelled_gids.contains(&gid.to_string()) { continue; }
                         live_gids.insert(gid.to_string());
@@ -597,6 +749,152 @@ pub fn spawn_poller(app: AppHandle) {
                     }
                     // Drop tracking state for downloads that are no longer running.
                     stall_state.retain(|gid, _| live_gids.contains(gid));
+
+                    // Emit concise aria2 ↔ app live log lines for active/waiting downloads.
+                    for item in &result {
+                        let st = item.get("status").and_then(|s| s.as_str()).unwrap_or("");
+                        if st != "active" && st != "waiting" {
+                            continue;
+                        }
+                        let Some(gid) = item.get("gid").and_then(|v| v.as_str()) else { continue };
+                        if cancelled_gids.contains(&gid.to_string()) { continue; }
+                        let host = item
+                            .get("files")
+                            .and_then(|f| f.as_array())
+                            .and_then(|a| a.first())
+                            .and_then(|f| f.get("uris"))
+                            .and_then(|u| u.as_array())
+                            .and_then(|u| u.first())
+                            .and_then(|u| u.get("uri"))
+                            .and_then(|v| v.as_str())
+                            .and_then(|u| u.split("://").nth(1))
+                            .and_then(|s| s.split('/').next())
+                            .and_then(|s| s.split(':').next())
+                            .map(|s| s.strip_prefix("www.").unwrap_or(s))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("server");
+                        let completed = aria2_u64(item.get("completedLength"));
+                        let total = aria2_u64(item.get("totalLength"));
+                        let speed = aria2_u64(item.get("downloadSpeed"));
+                        let stall_secs = stall_state
+                            .get(gid)
+                            .and_then(|(_, frozen_at, _)| frozen_at.map(|t| t.elapsed().as_secs()))
+                            .unwrap_or(0);
+                        let is_bt = item.get("infoHash").is_some()
+                            || item.get("bittorrent").is_some()
+                            || item
+                                .get("files")
+                                .and_then(|f| f.as_array())
+                                .and_then(|a| a.first())
+                                .and_then(|f| f.get("uris"))
+                                .and_then(|u| u.as_array())
+                                .and_then(|u| u.first())
+                                .and_then(|u| u.get("uri"))
+                                .and_then(|v| v.as_str())
+                                .map(|u| u.starts_with("magnet:"))
+                                .unwrap_or(false);
+                        let peers = item
+                            .get("connectedPeers")
+                            .or_else(|| item.get("connections"))
+                            .and_then(|v| {
+                                v.as_str()
+                                    .and_then(|s| s.parse::<u32>().ok())
+                                    .or_else(|| v.as_u64().map(|n| n as u32))
+                            })
+                            .unwrap_or(0);
+                        let leechers = item
+                            .get("leechers")
+                            .and_then(|v| v.as_u64().map(|n| n as u32))
+                            .unwrap_or(0);
+                        let is_seeding = st == "active"
+                            && item
+                                .get("seeder")
+                                .and_then(|v| v.as_str().map(|s| s == "true").or_else(|| v.as_bool()))
+                                .unwrap_or(false);
+                        let upload_speed = aria2_u64(item.get("uploadSpeed"));
+                        let msg = if is_seeding {
+                            if upload_speed > 0 && leechers > 0 {
+                                format!("Seeding to {} leechers...", leechers)
+                            } else if leechers > 0 {
+                                format!("Seeding ({} leechers connected)...", leechers)
+                            } else {
+                                "Seeding — waiting for leechers...".to_string()
+                            }
+                        } else if st == "waiting" {
+                            if is_bt {
+                                "Queued in aria2 (BitTorrent)...".to_string()
+                            } else {
+                                format!("Queued in aria2 for {}...", host)
+                            }
+                        } else if total == 0 && completed == 0 {
+                            if is_bt {
+                                if peers > 0 {
+                                    format!("Fetching magnet metadata ({} peers)...", peers)
+                                } else if stall_secs >= 3 {
+                                    format!("Searching DHT/trackers for peers ({}s)...", stall_secs)
+                                } else {
+                                    "Connecting to BitTorrent swarm...".to_string()
+                                }
+                            } else if stall_secs >= 3 {
+                                format!("Waiting for response from {} ({}s)...", host, stall_secs)
+                            } else {
+                                format!("Connecting to {}...", host)
+                            }
+                        } else if completed == 0 {
+                            if is_bt {
+                                if peers > 0 {
+                                    format!("Connected to {} peers — starting torrent...", peers)
+                                } else {
+                                    "Searching DHT/trackers for peers...".to_string()
+                                }
+                            } else {
+                                format!("Connected to {} — starting stream...", host)
+                            }
+                        } else if stall_secs >= 20 {
+                            format!("Connection stalled ({}s) — waiting...", stall_secs)
+                        } else if stall_secs >= 3 && speed == 0 {
+                            if is_bt {
+                                format!("Waiting for torrent peers ({}s)...", stall_secs)
+                            } else {
+                                format!("Waiting for {} ({}s)...", host, stall_secs)
+                            }
+                        } else if speed > 0 {
+                            if is_bt {
+                                format!("Downloading from {} peers...", peers)
+                            } else {
+                                format!("Receiving from {}...", host)
+                            }
+                        } else {
+                            format!("Handshaking with {}...", host)
+                        };
+                        if last_live_logs.get(gid) != Some(&msg) {
+                            last_live_logs.insert(gid.to_string(), msg.clone());
+                            let _ = app_handle.emit(
+                                "download-live-log",
+                                &serde_json::json!({ "gid": gid, "text": msg }),
+                            );
+                        }
+                    }
+                    let stale_log_gids: Vec<String> = last_live_logs
+                        .keys()
+                        .filter(|gid| {
+                            !result.iter().any(|item| {
+                                item.get("gid").and_then(|v| v.as_str()) == Some(gid.as_str())
+                                    && matches!(
+                                        item.get("status").and_then(|s| s.as_str()),
+                                        Some("active" | "waiting")
+                                    )
+                            })
+                        })
+                        .cloned()
+                        .collect();
+                    for gid in stale_log_gids {
+                        last_live_logs.remove(&gid);
+                        let _ = app_handle.emit(
+                            "download-live-log",
+                            &serde_json::json!({ "gid": gid, "text": "" }),
+                        );
+                    }
                 }
 
                 // An empty active-only snapshot is "nothing new" rather than a
@@ -606,12 +904,76 @@ pub fn spawn_poller(app: AppHandle) {
                 // Emit to desktop UI — filter cancelled GIDs. Owned clones so
                 // the DB source enrichment (below) can patch yt-dlp rows' marker
                 // headers without fighting the borrow.
+                // Remove completed [METADATA] magnet-handoff GIDs from aria2's
+                // stopped queue so they never linger or clutter the UI.
+                let meta_gids: Vec<String> = result
+                    .iter()
+                    .chain(last_stopped.iter())
+                    .filter(|item| is_followed_metadata(item))
+                    .filter_map(|item| item.get("gid").and_then(|v| v.as_str()).map(str::to_owned))
+                    .collect();
+                for gid in &meta_gids {
+                    let _ = rt.block_on(client.remove_download_result(gid));
+                }
+                last_stopped.retain(|t| !is_followed_metadata(t));
+
+                // Keep magnet seeding handoffs visually locked as `Seeding` while
+                // aria2 resolves `[METADATA]` -> `followedBy`, so the card never
+                // disappears or flashes a `0 B [METADATA]` download.
+                if let Ok(mut handoffs) = crate::aria2::seeding_handoffs().lock() {
+                    for item in result.iter() {
+                        let Some(gid) = item.get("gid").and_then(|v| v.as_str()) else { continue };
+                        if let Some(followed) = item
+                            .get("followedBy")
+                            .and_then(|v| v.as_array())
+                            .and_then(|a| a.first())
+                            .and_then(|v| v.as_str())
+                        {
+                            if let Some(mut snap) = handoffs.remove(gid) {
+                                if let Some(obj) = snap.as_object_mut() {
+                                    obj.insert("gid".to_string(), Value::String(followed.to_string()));
+                                }
+                                handoffs.insert(followed.to_string(), snap);
+                            }
+                        }
+                    }
+                }
+
                 let mut ui_result: Vec<Value> = result.iter()
                     .filter(|t| {
                         let gid = t.get("gid").and_then(|v| v.as_str()).unwrap_or("");
-                        !cancelled_gids.contains(&gid.to_string())
+                        !cancelled_gids.contains(&gid.to_string()) && !is_followed_metadata(t)
                     })
                     .cloned()
+                    .map(|item| {
+                        let gid = item.get("gid").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        if let Ok(mut handoffs) = crate::aria2::seeding_handoffs().lock() {
+                            if let Some(snap) = handoffs.get(&gid).cloned() {
+                                let is_seeder = item
+                                    .get("seeder")
+                                    .and_then(|v| v.as_str().map(|s| s == "true").or_else(|| v.as_bool()))
+                                    .unwrap_or(false);
+                                let total = aria2_u64(item.get("totalLength"));
+                                let path = item
+                                    .get("files")
+                                    .and_then(|f| f.as_array())
+                                    .and_then(|a| a.first())
+                                    .and_then(|f| f.get("path"))
+                                    .and_then(|p| p.as_str())
+                                    .unwrap_or("");
+                                if is_seeder && total > 0 && !path.contains("[METADATA]") {
+                                    handoffs.remove(&gid);
+                                    return item;
+                                }
+                                let mut masked = snap;
+                                if let (Some(mobj), Some(conns)) = (masked.as_object_mut(), item.get("connections")) {
+                                    mobj.insert("connections".to_string(), conns.clone());
+                                }
+                                return masked;
+                            }
+                        }
+                        item
+                    })
                     .collect();
                 // Stopped history is only polled every few seconds, but the
                 // active-only snapshots between those polls must not make
@@ -647,13 +1009,23 @@ pub fn spawn_poller(app: AppHandle) {
                     // newer rows keep sorting to the top.
                     let mut added_at_by_gid: std::collections::HashMap<String, i64> =
                         std::collections::HashMap::new();
+                    let mut saved_url_by_gid: std::collections::HashMap<String, String> =
+                        std::collections::HashMap::new();
                     if let Ok(rows) = crate::db::get_all_downloads_from_db(app_handle.clone()) {
                         for row in rows {
                             let Some(gid) = row.get("gid").and_then(|v| v.as_str()) else { continue };
+                        let fname = row.get("filename").and_then(|v| v.as_str()).unwrap_or("");
+                        let fpath = row.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                        if fname.contains("[METADATA]") || fpath.contains("[METADATA]") {
+                            continue;
+                        }
                             if let Some(t) = row.get("added_at").and_then(|v| v.as_i64()) {
                                 if t > 0 {
                                     added_at_by_gid.insert(gid.to_string(), t);
                                 }
+                            }
+                            if let Some(u) = row.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                                saved_url_by_gid.insert(gid.to_string(), u.to_string());
                             }
                             if row.get("source").and_then(|v| v.as_str()) == Some("yt-dlp") {
                                 let tok = row
@@ -666,9 +1038,12 @@ pub fn spawn_poller(app: AppHandle) {
                         }
                     }
                     for item in &mut ui_result {
-                        if let Some(gid) = item.get("gid").and_then(|v| v.as_str()) {
-                            if let Some(&t) = added_at_by_gid.get(gid) {
+                        if let Some(gid) = item.get("gid").and_then(|v| v.as_str()).map(str::to_owned) {
+                            if let Some(&t) = added_at_by_gid.get(&gid) {
                                 item["addedAt"] = serde_json::json!(t);
+                            }
+                            if let Some(u) = saved_url_by_gid.get(&gid) {
+                                item["url"] = serde_json::json!(u);
                             }
                         }
                         let Some(token) = item
@@ -707,20 +1082,38 @@ pub fn spawn_poller(app: AppHandle) {
                         .iter()
                         .filter_map(|i| i.get("gid").and_then(|v| v.as_str()).map(str::to_owned))
                         .collect();
+                    let live_reqwest_gids: std::collections::HashSet<String> = app_handle
+                        .state()
+                        .active_reqwest_downloads
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
                     let db_rows = crate::db::get_all_downloads_from_db(app_handle.clone())
                         .unwrap_or_default();
                     let mut history: Vec<Value> = Vec::new();
                     for row in &db_rows {
                         let Some(gid) = row.get("gid").and_then(|v| v.as_str()) else { continue };
-                        if live_gids.contains(gid) || cancelled_gids.contains(&gid.to_string()) {
+                        let fname = row.get("filename").and_then(|v| v.as_str()).unwrap_or("");
+                        let fpath = row.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                        if fname.contains("[METADATA]") || fpath.contains("[METADATA]") {
+                            continue;
+                        }
+                        if live_gids.contains(gid)
+                            || live_reqwest_gids.contains(gid)
+                            || cancelled_gids.contains(&gid.to_string())
+                        {
                             continue;
                         }
                         // A row that still claims to be running belongs to the
                         // poller's orphan recovery, not to the history view.
                         let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                        if matches!(status, "active" | "waiting") {
+                        if matches!(status, "active" | "waiting" | "seeding") {
                             continue;
                         }
+                        let is_torrent = matches!(
+                            row.get("source").and_then(|v| v.as_str()),
+                            Some("torrent" | "magnet")
+                        );
                         history.push(serde_json::json!({
                             "gid": gid,
                             "status": status,
@@ -733,6 +1126,7 @@ pub fn spawn_poller(app: AppHandle) {
                             "connections": row.get("connections").cloned().unwrap_or_default(),
                             "errorMessage": row.get("error_message").cloned().unwrap_or_default(),
                             "addedAt": row.get("added_at").cloned().unwrap_or_default(),
+                            "isTorrent": is_torrent,
                         }));
                     }
                     if !history.is_empty() {
@@ -803,8 +1197,13 @@ pub fn spawn_poller(app: AppHandle) {
                                                         let _ = std::fs::remove_file(&ctrl);
                                                     }
                                                 }
-                                                println!("[aria2] Auto-retry with reqwest: {} â†’ {}", url, fname);
+                                                println!("[aria2] Auto-retry with reqwest: {} -> {}", url, fname);
+                                                let _ = app_handle.emit(
+                                                    "download-live-log",
+                                                    &serde_json::json!({ "gid": gid, "text": "aria2 aborted — retrying via HTTP..." }),
+                                                );
                                                 let app_clone = app_handle.clone();
+                                                let gid_owned = gid.to_string();
                                                 let url_owned = url.to_string();
                                                 let retry_headers = crate::aria2::lookup_download_headers(&url_owned);
                                                 std::thread::spawn(move || {
@@ -814,7 +1213,7 @@ pub fn spawn_poller(app: AppHandle) {
                                                         .expect("Failed to create tokio runtime for reqwest retry");
                                                     rt.block_on(async {
                                                         match crate::aria2::reqwest_download(
-                                                            app_clone.clone(), url_owned, fname, dir, retry_headers,
+                                                            app_clone.clone(), Some(gid_owned), url_owned, fname, dir, retry_headers, false,
                                                         ).await {
                                                             Ok(bytes) => println!("[reqwest] Auto-retry succeeded: {} bytes", bytes),
                                                             Err(e) => println!("[reqwest] Auto-retry also failed: {}", e),

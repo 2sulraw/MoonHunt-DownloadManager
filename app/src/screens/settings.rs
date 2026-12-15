@@ -473,12 +473,18 @@ fn general_section(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
         mk::gap(ui, 2.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-            let mut v = state.settings.max_download_speed as i32;
-            if stepper(ui, "g-speed", &mut v, 0, 1_000_000) {
-                state.settings.max_download_speed = v.max(0) as u32;
+            let unit_mult = |u: usize| -> u32 { [1, 1024, 1024 * 1024][u.min(2)] };
+            let old_mult = unit_mult(state.st_speed_unit);
+            let mut v = ((state.settings.max_download_speed as u64) / (old_mult as u64))
+                .min(1_000_000) as i32;
+            let val_changed = stepper(ui, "g-speed", &mut v, 0, 1_000_000);
+            let unit_changed = unit_switch(ui, "g-speed-unit", &mut state.st_speed_unit);
+            if val_changed || unit_changed {
+                let new_mult = unit_mult(state.st_speed_unit);
+                state.settings.max_download_speed =
+                    (v.max(0) as u32).saturating_mul(new_mult);
                 state.settings_dirty = true;
             }
-            unit_switch(ui, "g-speed-unit", &mut state.st_speed_unit);
         });
     }
     mk::gap(ui, 6.0);
@@ -844,9 +850,10 @@ fn stepper(ui: &mut egui::Ui, salt: &str, value: &mut i32, min: i32, max: i32) -
 }
 
 /// `.speed-unit-switch`: 38px segmented KB/MB/GB (44px cells, 11/700).
-fn unit_switch(ui: &mut egui::Ui, salt: &str, sel: &mut usize) {
+fn unit_switch(ui: &mut egui::Ui, salt: &str, sel: &mut usize) -> bool {
     let p = mk::pal();
     let units = ["KB", "MB", "GB"];
+    let mut changed = false;
     let (rect, _) = ui.allocate_exact_size(vec2(132.0, 38.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(8), p.hover_veil);
     for (i, u) in units.iter().enumerate() {
@@ -876,8 +883,9 @@ fn unit_switch(ui: &mut egui::Ui, salt: &str, sel: &mut usize) {
             FontId::new(11.0, crate::ui::tokens::typography::bold_family()),
             if active { p.accent_strong } else { p.text_dim },
         );
-        if rr.clicked() {
+        if rr.clicked() && *sel != i {
             *sel = i;
+            changed = true;
         }
     }
     ui.painter().rect_stroke(
@@ -886,6 +894,7 @@ fn unit_switch(ui: &mut egui::Ui, salt: &str, sel: &mut usize) {
         Stroke::new(1.0, p.border_strong),
         StrokeKind::Inside,
     );
+    changed
 }
 
 /// `.btn-check`: 8/16 padding, 8r, `--bg-card` + `--border-strong`, icon 18
@@ -898,7 +907,8 @@ fn btn_check(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui:
         .layout_no_wrap(label.to_string(), font.clone(), p.text)
         .rect
         .width();
-    let (rect, rr) = ui.allocate_exact_size(vec2(16.0 + 18.0 + 6.0 + tw + 16.0, 34.0), Sense::click());
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, rr) = ui.allocate_exact_size(vec2(16.0 + 18.0 + 6.0 + tw + 16.0, 34.0), sense);
     let hover = rr.hovered() && enabled;
     let (border, tc) = if !enabled {
         (p.border_strong, p.text_dim)
@@ -1075,9 +1085,9 @@ fn aria2_probe(state: &mut UiState, ctx: &Ctx) {
 fn aria2_pill(state: &mut UiState, ui: &mut egui::Ui) -> bool {
     let p = mk::pal();
     let (kind, label, icon) = match &state.aria2_status {
-        Some(Ok(_)) => (0, state.t("Aria2c Running"), "check_circle"),
-        Some(Err(_)) => (1, state.t("Aria2c is not running"), "error"),
-        None => (2, state.t("Checking Aria2c…"), "hourglass_empty"),
+        Some(Ok(_)) => (0, "aria2-moonhunt Running", "check_circle"),
+        Some(Err(_)) => (1, "aria2-moonhunt is not running", "error"),
+        None => (2, "Checking aria2-moonhunt…", "hourglass_empty"),
     };
     let version = state.aria2_version.clone();
     let checking = state.aria2_fetching;
@@ -1205,12 +1215,17 @@ fn aria2c_section(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
             state.aria2_bin_path = pt;
         }
     }
+    if state.aria2_version.is_empty() {
+        if let Some(v) = moonhunt_core::aria2::get_aria2_cli_version() {
+            state.aria2_version = format!("v{v}");
+        }
+    }
     // `.watch(activeCategory === 'aria2c')` → live status polling (5s).
     if !state.aria2_fetching && std::time::Instant::now() >= state.aria2_next_poll {
         aria2_probe(state, ctx);
     }
 
-    section_head(ui, state.t("Aria2c"), state.t("Advanced aria2 download engine settings."));
+    section_head(ui, "aria2-moonhunt", state.t("Advanced aria2-moonhunt download engine settings."));
 
     field_label(ui, state.t("Engine Status"));
     if aria2_pill(state, ui) {
@@ -1230,7 +1245,7 @@ fn aria2c_section(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
         "aria2-path",
         w,
         &mut path,
-        state.t("Locating aria2c…"),
+        "Locating aria2-moonhunt…",
         None,
         &["folder_open", "content_copy"],
         false,
@@ -1272,9 +1287,10 @@ fn aria2c_section(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                 moonhunt_core::aria2::check_aria2_update().await.map(|v| {
                     let latest = v
                         .get("latestVersion")
+                        .or_else(|| v.get("latest"))
                         .and_then(|x| x.as_str())
                         .unwrap_or("?");
-                    format!("aria2 update check → latest {latest}")
+                    format!("aria2-moonhunt update check → latest {latest}")
                 })
             });
         }
@@ -1339,7 +1355,6 @@ fn url_section(state: &mut UiState, _ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
         false,
         true,
     ) == Some("folder_open")
-        || (loc != old && loc.is_empty())
     {
         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
             state.settings.download_location = dir.display().to_string();
@@ -1433,12 +1448,15 @@ fn url_section(state: &mut UiState, _ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
     if dl_en {
         // `.field` LIMIT: number input + unit dropdown + "Equivalent to" hint.
         field_label(ui, state.t("Limit"));
-        let unit = ["KB", "MB", "GB"][state.st_dl_unit.min(2)];
-        let mult: u64 = match unit {
-            "KB" => 1024,
-            "MB" => 1024 * 1024,
-            _ => 1024 * 1024 * 1024,
+        let dl_mult = |u: usize| -> u64 {
+            match u.min(2) {
+                0 => 1024,
+                1 => 1024 * 1024,
+                _ => 1024 * 1024 * 1024,
+            }
         };
+        let old_unit = state.st_dl_unit;
+        let mult = dl_mult(old_unit);
         let mut amount = (state.settings.download_limit_bytes / mult).max(1);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
@@ -1450,12 +1468,17 @@ fn url_section(state: &mut UiState, _ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
                 if let Ok(v) = s.parse::<u64>() {
                     if v >= 1 {
                         amount = v;
-                        state.settings.download_limit_bytes = amount * mult;
+                        state.settings.download_limit_bytes = amount.saturating_mul(mult);
                         state.settings_dirty = true;
                     }
                 }
             }
             unit_dropdown(ui, "dl-unit", &mut state.st_dl_unit);
+            if state.st_dl_unit != old_unit {
+                let new_mult = dl_mult(state.st_dl_unit);
+                state.settings.download_limit_bytes = amount.saturating_mul(new_mult);
+                state.settings_dirty = true;
+            }
         });
         mk::gap(ui, 6.0);
         let equiv = fmt_limit(state.settings.download_limit_bytes);
@@ -1712,12 +1735,18 @@ fn torrent_section(state: &mut UiState, _ctx: &Ctx, ui: &mut egui::Ui, _w: f32) 
     if up_en {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-            let mut v = state.settings.torrent_upload_limit.unwrap_or(50) as i32;
-            if stepper(ui, "torrent-up", &mut v, 1, 1_000_000) {
-                state.settings.torrent_upload_limit = Some(v.max(1) as u32);
+            let unit_mult = |u: usize| -> u32 { [1, 1024, 1024 * 1024][u.min(2)] };
+            let old_mult = unit_mult(state.st_upload_unit);
+            let raw_kb = state.settings.torrent_upload_limit.unwrap_or(50);
+            let mut v = ((raw_kb as u64) / (old_mult as u64)).max(1).min(1_000_000) as i32;
+            let val_changed = stepper(ui, "torrent-up", &mut v, 1, 1_000_000);
+            let unit_changed = unit_switch(ui, "torrent-up-unit", &mut state.st_upload_unit);
+            if val_changed || unit_changed {
+                let new_mult = unit_mult(state.st_upload_unit);
+                state.settings.torrent_upload_limit =
+                    Some((v.max(1) as u32).saturating_mul(new_mult));
                 state.settings_dirty = true;
             }
-            unit_switch(ui, "torrent-up-unit", &mut state.st_upload_unit);
         });
     }
     mk::gap(ui, 6.0);
@@ -2116,6 +2145,7 @@ fn extension_section(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) 
         Some("auto_fix_high") => {
             let new = uuid_like_token();
             ui.ctx().copy_text(new.clone());
+            tok = new.clone();
             state.settings.extension_auth_token = new;
             state.settings_dirty = true;
             state.toast(true, "New token generated + copied");
@@ -2284,42 +2314,142 @@ fn info_box(ui: &mut egui::Ui, title: &str, buttons: &[(&str, &str)], ctx: &Ctx)
 // ── Appearance ────────────────────────────────────────────────────────
 
 fn media_section(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
+    let p = mk::pal();
     section_head(
         ui,
         state.t("Media"),
         "Default YouTube cookie browser, yt-dlp binary, JS runtimes, and FFmpeg merger tools.",
     );
 
-    field_label(ui, "Default Cookie Browser");
+    // Clean, minimal card matching the tool cards below.
+    let card_h = 74.0;
+    let (card_rect, _) = ui.allocate_exact_size(vec2(w, card_h), Sense::hover());
+    ui.painter()
+        .rect_filled(card_rect, CornerRadius::same(14), p.bg_card);
+    ui.painter().rect_stroke(
+        card_rect,
+        CornerRadius::same(14),
+        Stroke::new(1.0, p.border),
+        StrokeKind::Inside,
+    );
+
+    let icon_rect = Rect::from_min_size(
+        pos2(card_rect.min.x + 16.0, card_rect.center().y - 19.0),
+        vec2(38.0, 38.0),
+    );
+    ui.painter().rect_filled(
+        icon_rect,
+        CornerRadius::same(11),
+        mk::blend(p.bg_card, p.accent, 0.14),
+    );
+    ui.painter().rect_stroke(
+        icon_rect,
+        CornerRadius::same(11),
+        Stroke::new(1.0, mk::blend(p.bg_card, p.accent, 0.22)),
+        StrokeKind::Inside,
+    );
+    mi::paint_centered(
+        ui.painter(),
+        icon_rect.center(),
+        "language",
+        20.0,
+        p.accent_strong,
+    );
+
+    // Segmented pill toggle on the right (Firefox | Chrome).
     let browsers = [
         (crate::screens::media::downloader::Browser::Firefox, "Firefox"),
         (crate::screens::media::downloader::Browser::Chrome, "Chrome"),
     ];
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let p = mk::pal();
-        for (b, lbl) in browsers {
-            let active = state.media.dl.browser == b;
-            let btn = egui::Button::new(
-                RichText::new(lbl)
-                    .size(12.5)
-                    .color(if active { Color32::WHITE } else { p.text }),
-            )
-            .fill(if active { p.accent } else { p.bg_card })
-            .stroke(Stroke::new(1.0, if active { p.accent } else { p.border }))
-            .corner_radius(CornerRadius::same(8));
-            if ui.add(btn).clicked() {
-                state.media.dl.browser = b;
-            }
+    let seg_w = 82.0;
+    let seg_h = 30.0;
+    let track_w = seg_w * 2.0 + 8.0;
+    let track_h = seg_h + 6.0;
+    let track = Rect::from_min_size(
+        pos2(card_rect.max.x - 16.0 - track_w, card_rect.center().y - track_h * 0.5),
+        vec2(track_w, track_h),
+    );
+    ui.painter()
+        .rect_filled(track, CornerRadius::same(10), p.bg_surface);
+    ui.painter().rect_stroke(
+        track,
+        CornerRadius::same(10),
+        Stroke::new(1.0, p.border),
+        StrokeKind::Inside,
+    );
+    for (idx, (b, lbl)) in browsers.iter().enumerate() {
+        let active = state.media.dl.browser == *b;
+        let seg = Rect::from_min_size(
+            pos2(track.min.x + 3.0 + idx as f32 * (seg_w + 2.0), track.min.y + 3.0),
+            vec2(seg_w, seg_h),
+        );
+        let resp = ui.interact(seg, ui.scope_id().with(("media-cookie-seg", idx)), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-    });
-    mk::gap(ui, 6.0);
-    hint(
-        ui,
-        "Used when scanning or downloading YouTube videos that require browser cookies.",
+        if active {
+            ui.painter().rect_filled(
+                seg,
+                CornerRadius::same(7),
+                mk::blend(p.bg_card, p.accent, 0.22),
+            );
+            ui.painter().rect_stroke(
+                seg,
+                CornerRadius::same(7),
+                Stroke::new(1.0, mk::blend(p.bg_card, p.accent, 0.45)),
+                StrokeKind::Inside,
+            );
+        } else if resp.hovered() {
+            ui.painter().rect_filled(seg, CornerRadius::same(7), p.hover_veil);
+        }
+        ui.painter().text(
+            seg.center(),
+            Align2::CENTER_CENTER,
+            *lbl,
+            FontId::new(
+                12.0,
+                if active {
+                    crate::ui::tokens::typography::semibold_family()
+                } else {
+                    egui::FontFamily::Proportional
+                },
+            ),
+            if active {
+                p.accent_strong
+            } else if resp.hovered() {
+                p.text
+            } else {
+                p.text_muted
+            },
+        );
+        if resp.clicked() {
+            state.media.dl.browser = *b;
+        }
+    }
+
+    let text_x = icon_rect.max.x + 14.0;
+    let text_max_w = (track.min.x - 16.0 - text_x).max(60.0);
+    let title_clip = Rect::from_min_max(
+        pos2(text_x, card_rect.min.y),
+        pos2(text_x + text_max_w, card_rect.max.y),
+    );
+    let clipped_p = ui.painter().with_clip_rect(title_clip);
+    clipped_p.text(
+        pos2(text_x, card_rect.center().y - 9.0),
+        Align2::LEFT_CENTER,
+        "Default Cookie Browser",
+        FontId::new(13.5, crate::ui::tokens::typography::bold_family()),
+        p.text,
+    );
+    clipped_p.text(
+        pos2(text_x, card_rect.center().y + 10.0),
+        Align2::LEFT_CENTER,
+        "Browser cookies used for scanning and downloading YouTube videos.",
+        FontId::proportional(11.5),
+        p.text_muted,
     );
 
-    inline_divider(ui);
+    ui.add_space(18.0);
 
     crate::screens::media::tools::cards(state, ctx, ui, w);
 
@@ -2851,23 +2981,16 @@ fn performance_section(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32
         }
     }
 
-    // Hardware acceleration row + hint.
+    // Performance Mode row + hint. The toggle is hidden while the feature is
+    // unfinished; `settings.performance_mode` is still honoured by the backend.
     inline_divider(ui);
-    let hw = !state.settings.disable_hardware_acceleration;
-    row_field(ui, state.t("Hardware Acceleration"), |ui| {
-        if mk::switch(ui, hw, "st-hwaccel").clicked() {
-            let new = !hw;
-            state.settings.disable_hardware_acceleration = !new;
-            state.settings_dirty = true;
-            ctx.run(move |app| async move {
-                moonhunt_core::fs_ops::set_hardware_acceleration(app, new).await
-            });
-        }
+    row_field(ui, "Performance Mode", |ui| {
+        mk::pill(ui, "Work in Progress", p.status_paused);
     });
     mk::gap(ui, 6.0);
     hint(
         ui,
-        state.t("Disable to reduce GPU memory usage (30-50 MB savings). UI animations may feel sluggish. Restart required for changes to take effect."),
+        "Reduces CPU/GPU and RAM usage: disables UI animations & card ripples, skips card thumbnail/avatar previews, and trims idle memory.",
     );
 
     // Debug logging row + hint (+ log folder action while enabled).

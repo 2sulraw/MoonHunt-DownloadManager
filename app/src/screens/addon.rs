@@ -1410,6 +1410,7 @@ pub fn apply_event(state: &mut UiState, name: &str, payload: &serde_json::Value)
                 }
             } else {
                 // Outside Tauri the backend is unavailable: keep the list empty.
+                state.addon.loaded = true;
                 state.addon.error = err();
                 state.addon.addons.clear();
                 state.addon.active = "general".to_owned();

@@ -76,7 +76,8 @@ pub fn show(state: &mut UiState, ui: &mut egui::Ui) {
 
                     // Title (left). The ref's glyph ink lands 0.5-1px lower
                     // than egui's galley centering, so bias +1px.
-                    let (trect, _) = ui.allocate_exact_size(vec2(title_w, HEIGHT), Sense::hover());
+                    let (trect, tresp) = ui.allocate_exact_size(vec2(title_w, HEIGHT), Sense::click_and_drag());
+                    handle_titlebar_drag(ui, state, &tresp);
                     ui.painter().text(
                         pos2(trect.min.x, trect.center().y + 1.0),
                         Align2::LEFT_CENTER,
@@ -231,6 +232,38 @@ pub fn show(state: &mut UiState, ui: &mut egui::Ui) {
     ui.painter()
         .hline(tr.x_range(), tr.max.y - 0.5, Stroke::new(1.0, p.border));
 
+    // When the user drags the titlebar out of a maximized state, we restore
+    // (`Maximized(false)`) and track the drag with `OuterPosition` so:
+    // 1) the titlebar stays anchored right under the mouse cursor, and
+    // 2) we never call `winit::Window::drag_window()` mid-restore (which can
+    //    leave winit's internal `dragging` lock stuck on Windows).
+    let restore_id = egui::Id::unique("tb_restore_drag");
+    if let Some(mut rd) = ui.ctx().data(|d| d.get_temp::<RestoreDrag>(restore_id)) {
+        let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
+        let is_max = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
+        let outer = ui.ctx().input(|i| i.viewport().outer_rect);
+        let pointer = ui.ctx().input(|i| i.pointer.latest_pos());
+        if !primary_down {
+            ui.ctx().data_mut(|d| d.remove_temp::<RestoreDrag>(restore_id));
+        } else if !is_max {
+            if let (Some(outer_r), Some(ptr)) = (outer, pointer) {
+                let screen_cursor = pos2(outer_r.min.x + ptr.x, outer_r.min.y + ptr.y);
+                let grab = *rd.grab_offset.get_or_insert_with(|| {
+                    vec2(outer_r.width() * rd.ratio_x, rd.cursor_y)
+                });
+                let new_pos = pos2(
+                    screen_cursor.x - grab.x,
+                    (screen_cursor.y - grab.y).max(0.0),
+                );
+                ui.ctx().send_viewport_cmd(ViewportCommand::OuterPosition(new_pos));
+                ui.ctx().data_mut(|d| d.insert_temp(restore_id, rd));
+                ui.ctx().request_repaint();
+            }
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+
     // Floating resize overlays (N/S/E/W) — same for both strips.
     resize_overlays(ctx);
 
@@ -258,7 +291,9 @@ fn resize_area(ctx: &egui::Context, id: &str, rect: Rect, dir: egui::ResizeDirec
         .interactable(true)
         .show(ctx, |ui| {
             let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-            if resp.drag_started_by(egui::PointerButton::Primary) {
+            if resp.drag_started_by(egui::PointerButton::Primary)
+                && ui.ctx().input(|i| i.pointer.primary_down())
+            {
                 ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(dir));
             }
             let cursor = match dir {
@@ -280,20 +315,64 @@ fn resize_overlays(ctx: &egui::Context) {
     resize_area(ctx, "rs-w", Rect::from_min_size(sr.min, vec2(5.0, sr.height())), egui::ResizeDirection::West);
 }
 
+#[derive(Clone, Copy, Default)]
+struct RestoreDrag {
+    ratio_x: f32,
+    cursor_y: f32,
+    grab_offset: Option<egui::Vec2>,
+}
+
+/// Handle double-click to toggle maximize and primary drag to move (or
+/// restore-then-move when currently maximized).
+fn handle_titlebar_drag(ui: &mut egui::Ui, state: &mut UiState, resp: &egui::Response) {
+    if resp.double_clicked() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!state.maximized));
+        state.maximized = !state.maximized;
+        return;
+    }
+    // `dragged_by` stays true for every frame of the drag, so StartDrag was
+    // re-sent ~60x/s and each one re-entered the OS move loop mid-drag (the
+    // visible stutter). Start it once, when the drag begins and the button is
+    // still held down.
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && ui.ctx().input(|i| i.pointer.primary_down())
+    {
+        let is_max = ui
+            .ctx()
+            .input(|i| i.viewport().maximized)
+            .unwrap_or(state.maximized);
+        if is_max {
+            let sr = ui.ctx().content_rect();
+            let ptr = ui
+                .ctx()
+                .input(|i| i.pointer.interact_pos())
+                .unwrap_or_else(|| pos2(sr.center().x, HEIGHT * 0.5));
+            let ratio_x = ((ptr.x - sr.min.x) / sr.width().max(1.0)).clamp(0.08, 0.92);
+            let cursor_y = (ptr.y - sr.min.y).clamp(8.0, HEIGHT - 8.0);
+            ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(false));
+            state.maximized = false;
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::unique("tb_restore_drag"),
+                    RestoreDrag {
+                        ratio_x,
+                        cursor_y,
+                        grab_offset: None,
+                    },
+                )
+            });
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+    }
+}
+
 /// Drag region with a fixed width (fillers between titlebar groups).
 fn drag_fill(ui: &mut egui::Ui, state: &mut UiState, width: f32) {
     let (rect, resp) = ui.allocate_exact_size(vec2(width.max(1.0), HEIGHT), Sense::click_and_drag());
     let _ = rect;
-    if resp.double_clicked() {
-        ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!state.maximized));
-        state.maximized = !state.maximized;
-    }
-    // `dragged_by` stays true for every frame of the drag, so StartDrag was
-    // re-sent ~60x/s and each one re-entered the OS move loop mid-drag (the
-    // visible stutter). Start it once, when the drag begins.
-    if resp.drag_started_by(egui::PointerButton::Primary) {
-        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-    }
+    handle_titlebar_drag(ui, state, &resp);
 }
 
 /// Drag filler that ends exactly at `x` (the horizontal layout advances the
@@ -332,10 +411,33 @@ fn preview_search(ui: &mut egui::Ui, state: &mut UiState, width: f32) {
     let field = Rect::from_min_max(
         pos2(rect.min.x + 33.0, rect.center().y - 8.5),
         pos2(
-            rect.max.x - 10.0 - if clear { 20.0 } else { 0.0 },
+            rect.max.x - 10.0 - if clear { 24.0 } else { 0.0 },
             rect.center().y + 8.5,
         ),
     );
+    // Register the clear button BEFORE `TextEdit` so the input never steals
+    // clicks on `×`.
+    if clear {
+        let c = Rect::from_center_size(
+            pos2(rect.max.x - 18.0, rect.center().y),
+            vec2(22.0, 22.0),
+        );
+        let rr = ui
+            .interact(c, egui::Id::unique("tb-search-clear"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ui::icons::paint_centered(
+            ui.painter(),
+            c.center(),
+            "close",
+            14.0,
+            if rr.hovered() { p.text } else { p.text_dim },
+        );
+        if rr.clicked() {
+            state.search.clear();
+            state.search_active = None;
+            state.search_open = false;
+        }
+    }
     // `t()` before the `&mut state.search` borrow below.
     let placeholder = state.t("Search by name or URL...");
     let field_resp = ui
@@ -370,24 +472,6 @@ fn preview_search(ui: &mut egui::Ui, state: &mut UiState, width: f32) {
         ),
         StrokeKind::Inside,
     );
-    // `.search-clear-btn`
-    if clear {
-        let c = Rect::from_center_size(
-            pos2(rect.max.x - 10.0 - 10.0, rect.center().y),
-            vec2(20.0, 20.0),
-        );
-        let rr = ui.interact(c, egui::Id::unique("tb-search-clear"), Sense::click());
-        crate::ui::icons::paint_centered(
-            ui.painter(),
-            c.center(),
-            "close",
-            14.0,
-            if rr.hovered() { p.text } else { p.text_dim },
-        );
-        if rr.clicked() {
-            state.search.clear();
-        }
-    }
     // Ctrl+F focuses the search box (TitleBar global key handler).
     if ui.input(|i| (i.modifiers.command) && i.key_pressed(Key::F)) {
         ui.memory_mut(|m| m.request_focus(id));
@@ -402,6 +486,7 @@ fn status_icon(status: crate::state::Status) -> &'static str {
     use crate::state::Status::*;
     match status {
         Active => "download",
+        Seeding => "cloud_upload",
         Waiting => "hourglass_top",
         Paused => "pause",
         Complete => "done",
@@ -431,17 +516,87 @@ fn search_preview(ctx: &egui::Context, state: &mut UiState) {
         return;
     }
 
-    let matches: Vec<&crate::state::DownloadVm> = state
-        .downloads
-        .iter()
-        .filter(|d| d.filename.to_lowercase().contains(&q) || d.url.to_lowercase().contains(&q))
-        .collect();
-    let rows: Vec<(String, String, crate::state::Status, f32)> = matches
-        .iter()
-        .take(SEARCH_PREVIEW_LIMIT)
-        .map(|d| (d.gid.clone(), d.filename.clone(), d.status, d.progress))
-        .collect();
-    let more = matches.len().saturating_sub(SEARCH_PREVIEW_LIMIT);
+    enum SearchRow {
+        Download {
+            gid: String,
+            name: String,
+            status: crate::state::Status,
+            progress: f32,
+        },
+        GitHub {
+            id: String,
+            name: String,
+            sub: String,
+        },
+        YouTube {
+            id: String,
+            name: String,
+            sub: String,
+        },
+    }
+    impl SearchRow {
+        fn id(&self) -> &str {
+            match self {
+                Self::Download { gid, .. } => gid,
+                Self::GitHub { id, .. } | Self::YouTube { id, .. } => id,
+            }
+        }
+        fn name(&self) -> &str {
+            match self {
+                Self::Download { name, .. }
+                | Self::GitHub { name, .. }
+                | Self::YouTube { name, .. } => name,
+            }
+        }
+    }
+
+    let mut all_matches: Vec<SearchRow> = Vec::new();
+    for d in &state.downloads {
+        if d.filename.to_lowercase().contains(&q) || d.url.to_lowercase().contains(&q) {
+            all_matches.push(SearchRow::Download {
+                gid: d.gid.clone(),
+                name: d.filename.clone(),
+                status: d.status,
+                progress: d.progress,
+            });
+        }
+    }
+    for r in &state.github_repos {
+        let full = format!("{}/{}", r.owner, r.repo);
+        if full.to_lowercase().contains(&q) || r.url.to_lowercase().contains(&q) {
+            let lang = r
+                .info
+                .as_ref()
+                .and_then(|i| i.language.as_deref())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Repository");
+            all_matches.push(SearchRow::GitHub {
+                id: r.id.clone(),
+                name: full,
+                sub: format!("GitHub · {lang}"),
+            });
+        }
+    }
+    for c in &state.youtube_cards {
+        let title = if c.title.is_empty() { &c.url } else { &c.title };
+        if title.to_lowercase().contains(&q)
+            || c.uploader.to_lowercase().contains(&q)
+            || c.url.to_lowercase().contains(&q)
+        {
+            let sub = if c.uploader.is_empty() {
+                "YouTube".to_owned()
+            } else {
+                format!("YouTube · {}", c.uploader)
+            };
+            all_matches.push(SearchRow::YouTube {
+                id: c.id.clone(),
+                name: title.to_owned(),
+                sub,
+            });
+        }
+    }
+    let more = all_matches.len().saturating_sub(SEARCH_PREVIEW_LIMIT);
+    let rows: Vec<SearchRow> = all_matches.into_iter().take(SEARCH_PREVIEW_LIMIT).collect();
 
     // `onSearchKeydown`: ↓/↑ wrap through the rows, Enter opens the active one
     // and otherwise only dismisses the dropdown (the list keeps filtering).
@@ -457,7 +612,24 @@ fn search_preview(ctx: &egui::Context, state: &mut UiState) {
     }
     if ctx.input(|i| i.key_pressed(Key::Enter)) {
         match state.search_active.and_then(|a| rows.get(a)) {
-            Some(row) => state.start_flash(row.0.clone()),
+            Some(row) => {
+                match row {
+                    SearchRow::GitHub { .. } => {
+                        if state.source_filter == crate::state::SourceFilter::YouTube {
+                            state.source_filter = crate::state::SourceFilter::All;
+                        }
+                    }
+                    SearchRow::YouTube { .. } => {
+                        if state.source_filter == crate::state::SourceFilter::GitHub {
+                            state.source_filter = crate::state::SourceFilter::All;
+                        }
+                    }
+                    SearchRow::Download { .. } => {
+                        state.source_filter = crate::state::SourceFilter::All;
+                    }
+                }
+                state.start_flash(row.id().to_owned());
+            }
             None => ctx.memory_mut(|m| m.surrender_focus(id)),
         }
         state.search_active = None;
@@ -522,24 +694,30 @@ fn search_preview(ctx: &egui::Context, state: &mut UiState) {
                         );
                         return;
                     }
-                    for (idx, (gid, name, status, progress)) in rows.iter().enumerate() {
+                    for (idx, item) in rows.iter().enumerate() {
                         let (row, resp) = ui
                             .allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                         let active = state.search_active == Some(idx);
                         if resp.hovered() || active {
                             ui.painter().rect_filled(row, CornerRadius::same(7), p.hover_veil);
                         }
-                        // `.preview-status-icon`
+                        let (ico, ico_col) = match item {
+                            SearchRow::Download { status, .. } => {
+                                (status_icon(*status), status_color(*status))
+                            }
+                            SearchRow::GitHub { .. } => ("code", p.accent_strong),
+                            SearchRow::YouTube { .. } => ("smart_display", p.status_error),
+                        };
                         crate::ui::icons::paint_centered(
                             ui.painter(),
                             row.min + vec2(16.0, 16.0),
-                            status_icon(*status),
+                            ico,
                             16.0,
-                            status_color(*status),
+                            ico_col,
                         );
                         // `.preview-name`: one ellipsized line with `<mark>` on
                         // the first match (`highlightMatch`).
-                        let fitted = fit_text(ui, name, &name_font, row.width() - 40.0);
+                        let fitted = fit_text(ui, item.name(), &name_font, row.width() - 40.0);
                         let (pre, mid, post) = split_match(&fitted, &q);
                         let mut x = row.min.x + 32.0;
                         let y = row.min.y + 11.0;
@@ -576,32 +754,60 @@ fn search_preview(ctx: &egui::Context, state: &mut UiState) {
                             );
                             x += w;
                         }
-                        let token = status.token();
-                        let tw = ui
-                            .painter()
-                            .layout_no_wrap(
-                                token.to_owned(),
-                                sub_font.clone(),
-                                egui::Color32::WHITE,
-                            )
-                            .rect
-                            .width();
-                        ui.painter().text(
-                            row.min + vec2(32.0, 23.0),
-                            Align2::LEFT_CENTER,
-                            token,
-                            sub_font.clone(),
-                            status_color(*status),
-                        );
-                        ui.painter().text(
-                            row.min + vec2(38.0 + tw, 23.0),
-                            Align2::LEFT_CENTER,
-                            format!("{:.0}%", progress),
-                            sub_font.clone(),
-                            p.text_dim,
-                        );
+                        match item {
+                            SearchRow::Download { status, progress, .. } => {
+                                let token = status.token();
+                                let tw = ui
+                                    .painter()
+                                    .layout_no_wrap(
+                                        token.to_owned(),
+                                        sub_font.clone(),
+                                        egui::Color32::WHITE,
+                                    )
+                                    .rect
+                                    .width();
+                                ui.painter().text(
+                                    row.min + vec2(32.0, 23.0),
+                                    Align2::LEFT_CENTER,
+                                    token,
+                                    sub_font.clone(),
+                                    status_color(*status),
+                                );
+                                ui.painter().text(
+                                    row.min + vec2(38.0 + tw, 23.0),
+                                    Align2::LEFT_CENTER,
+                                    format!("{:.0}%", progress),
+                                    sub_font.clone(),
+                                    p.text_dim,
+                                );
+                            }
+                            SearchRow::GitHub { sub, .. } | SearchRow::YouTube { sub, .. } => {
+                                ui.painter().text(
+                                    row.min + vec2(32.0, 23.0),
+                                    Align2::LEFT_CENTER,
+                                    sub,
+                                    sub_font.clone(),
+                                    p.text_dim,
+                                );
+                            }
+                        }
                         if resp.clicked() {
-                            state.start_flash(gid.clone());
+                            match item {
+                                SearchRow::GitHub { .. } => {
+                                    if state.source_filter == crate::state::SourceFilter::YouTube {
+                                        state.source_filter = crate::state::SourceFilter::All;
+                                    }
+                                }
+                                SearchRow::YouTube { .. } => {
+                                    if state.source_filter == crate::state::SourceFilter::GitHub {
+                                        state.source_filter = crate::state::SourceFilter::All;
+                                    }
+                                }
+                                SearchRow::Download { .. } => {
+                                    state.source_filter = crate::state::SourceFilter::All;
+                                }
+                            }
+                            state.start_flash(item.id().to_owned());
                             state.search_active = None;
                         }
                     }

@@ -39,3 +39,13 @@ pub fn texture(ctx: &egui::Context, code: &str) -> Option<TextureHandle> {
     ctx.data_mut(|d| d.insert_temp(id, texture_store));
     Some(tex)
 }
+
+/// Evicts cached flag textures when leaving `Settings > General`.
+pub fn release_textures(ctx: &egui::Context) {
+    let codes: Vec<&'static str> = flags().keys().copied().collect();
+    ctx.data_mut(|d| {
+        for code in codes {
+            d.remove::<TextureHandle>(egui::Id::unique(("lang-flag", code)));
+        }
+    });
+}

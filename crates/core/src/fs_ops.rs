@@ -42,6 +42,20 @@ static PERF_FS_CACHE: OnceLock<Mutex<FsStatsCache>> = OnceLock::new();
 static PERF_DISK_RATE: Mutex<Option<DiskRateSample>> = Mutex::new(None);
 static PERF_PROCESS_CPU: Mutex<Option<f32>> = Mutex::new(None);
 
+/// Drops the cached `sysinfo::System` snapshot (and its full OS process list)
+/// when the Performance settings page is not active.
+pub fn release_perf_system() {
+    if let Ok(mut g) = PERF_SYSTEM.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = PERF_DISK_RATE.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = PERF_PROCESS_CPU.lock() {
+        *g = None;
+    }
+}
+
 /// sysinfo computes CPU deltas from a previous sample, so take one warm sample
 /// before the first visible stats poll returns.
 fn warm_cpu_sampling(sys: &mut System) {

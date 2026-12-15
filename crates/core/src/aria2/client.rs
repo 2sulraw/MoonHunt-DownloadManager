@@ -86,6 +86,11 @@ impl Aria2Client {
         Ok(result.as_array().cloned().unwrap_or_default())
     }
 
+    pub async fn get_peers(&self, gid: &str) -> Result<Vec<Value>, String> {
+        let result = self.call_result("aria2.getPeers", vec![json!(gid)]).await?;
+        Ok(result.as_array().cloned().unwrap_or_default())
+    }
+
     pub async fn tell_waiting(&self, offset: i64, num: i64) -> Result<Vec<Value>, String> {
         let result = self
             .call_result("aria2.tellWaiting", vec![json!(offset), json!(num)])

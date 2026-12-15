@@ -94,6 +94,14 @@ pub fn show(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     // YouTube Format batch picker modal.
     crate::youtube_ui::show_batch_download_modal(state, ctx, cctx);
 
+    // GitHub & YouTube card right-click context menu and location modal.
+    if state.card_cm_open {
+        card_context_menu(state, ctx);
+    }
+    if state.card_loc_open {
+        card_location_modal(state, ctx);
+    }
+
     // `ClipboardToast` — `z-index: 9999`, fixed 100px above the bottom edge.
     crate::overlays::clipboard_toasts(state, ctx, cctx);
 }
@@ -124,18 +132,9 @@ fn nd_on_open(state: &mut UiState) {
     state.nd_pcheck_text = None;
     state.nd_pcheck_busy = false;
     state.nd_pcheck_direct = false;
-    // Clipboard prefill: only when the URL field is empty.
-    if state.add_url.trim().is_empty() {
-        state.nd_pasted = false;
-        if let Ok(text) = moonhunt_core::clipboard::read_clipboard_text() {
-            if let Some(url) = moonhunt_core::clipboard::detect_and_extract_url(text.trim()) {
-                state.add_url = url;
-                state.nd_pasted = true;
-            }
-        }
-    } else {
-        state.nd_pasted = false;
-    }
+    // Do not auto-paste from clipboard on open; the user can click the Paste
+    // button below the URL input when they want to paste.
+    state.nd_pasted = false;
     state.nd_autofill_filename();
     // The old dialog's `autofocus` on the URL input.
     state.nd_focus_next = true;
@@ -291,10 +290,15 @@ fn nd_input_at(
     let text_y = rect.min.y + ((rect.height() - line_h) * 0.5).max(0.0);
     let text_rect =
         egui::Rect::from_min_size(pos2(rect.min.x, text_y), vec2(rect.width(), line_h));
-    // The Save Location field reserves room for its browse button on the right
-    // (`.nd-path-input { padding-right: 36px }`); the clear-button fields keep
-    // the plain 10px right inset.
-    let pad_r: i8 = if right == Some("folder_open") { 36 } else { 10 };
+    // Reserve room for any trailing button (`folder_open` or `close` clear icon)
+    // so long URLs or paths never collide with the icon.
+    let pad_r: i8 = if right == Some("folder_open") {
+        36
+    } else if right.is_some() {
+        30
+    } else {
+        10
+    };
     // Derived scope id: sharing the TextEdit's own id made the focus
     // dead-man's switch drop it at end_pass.
     ui.scope_builder(
@@ -763,6 +767,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     let mut want_open_catmgr = false;
     let mut want_pick_torrents = false;
     let mut want_open_addon = false;
+    let mut want_open_media_settings = false;
     let mut remove_torrent: Option<usize> = None;
 
     // Dim overlay + click-outside close (ported `useOverlayClose`).
@@ -797,10 +802,12 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                     // Frame hugs the flow exactly (the old modal also grew
                     // and shrank with its contents).
                     ui.set_width(ND_W);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
                     // ── Header ──
+                    let header_h = (ND_HEADER - 6.0).max(52.0);
                     let (h_rect, _) =
-                        ui.allocate_exact_size(vec2(ND_W, ND_HEADER), Sense::hover());
+                        ui.allocate_exact_size(vec2(ND_W, header_h), Sense::hover());
                     let painter = ui.painter();
                     // `.nd-avatar`: accent-tinted tile.
                     let avatar = egui::Rect::from_min_size(
@@ -875,124 +882,109 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                     }
                     crr.on_hover_text(state.t("Close (Esc)"));
 
-                    // ── Divider ──
-                    let dy = h_rect.max.y;
-                    painter.rect_filled(
-                        egui::Rect::from_min_size(
-                            pos2(h_rect.min.x + 16.0, dy),
-                            vec2(ND_W - 32.0, 1.0),
-                        ),
-                        CornerRadius::same(0),
-                        p.border_strong,
+                    // ── Pinned Tab strip (URL | Torrent) ──
+                    // One full-strip interaction (the proven `seg_switch`
+                    // pattern): the two halves are decided from the
+                    // pointer's x, avoiding overlapping hit-test widgets.
+                    let (tr, _) = ui.allocate_exact_size(vec2(ND_W, 40.0), Sense::hover());
+                    let tr = tr.shrink2(vec2(16.0, 0.0));
+                    let tresp = ui.interact(tr, egui::Id::unique("nd-tab-strip"), Sense::click());
+                    ui.painter().rect_filled(
+                        tr,
+                        CornerRadius::same(10),
+                        p.hover_veil.gamma_multiply(0.5),
                     );
-
-                    // ── Body (`.nd-body`: scrolls, 12/16/8 padding) ──
-                    let body_max = (screen.height() - ND_HEADER - ND_FOOTER - 56.0).max(200.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("nd-body")
-                        // Height shrinks to the content (the old dialog grows
-                        // and shrinks with its contents) but is capped at the
-                        // viewport; beyond that the body scrolls.
-                        .auto_shrink([false, true])
-                        .max_height(body_max)
-                        .show(ui, |ui| {
-                            ui.set_width(ND_W);
-                            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-
-                            // ── Tab strip ──
-                            // One full-strip interaction (the proven `seg_switch`
-                            // pattern): the two halves are decided from the
-                            // pointer's x, avoiding overlapping hit-test widgets.
-                            ui.add_space(12.0);
-                            let (tr, _) =
-                                ui.allocate_exact_size(vec2(ND_W, 40.0), Sense::hover());
-                            let tr = tr.shrink2(vec2(16.0, 0.0));
-                            let tresp =
-                                ui.interact(tr, egui::Id::unique("nd-tab-strip"), Sense::click());
-                            ui.painter().rect_filled(
-                                tr,
-                                CornerRadius::same(10),
-                                p.hover_veil.gamma_multiply(0.5),
-                            );
-                            let half = vec2((tr.width() - 12.0) / 2.0, 32.0);
-                            let t = ui.ctx().animate_value_with_time(
-                                egui::Id::unique("nd-tabs"),
-                                if state.nd_torrent_tab { 1.0 } else { 0.0 },
-                                0.12,
-                            );
-                            let ind = egui::Rect::from_min_size(
-                                pos2(
-                                    tr.min.x + 4.0 + t * (half.x + 4.0),
-                                    tr.min.y + 4.0,
-                                ),
-                                half,
-                            );
-                            ui.painter()
-                                .rect_filled(ind, CornerRadius::same(7), p.bg_card);
-                            ui.painter().rect_stroke(
-                                ind,
-                                CornerRadius::same(7),
-                                egui::Stroke::new(1.0, p.border),
-                                egui::StrokeKind::Inside,
-                            );
-                            // Pointer x decides which half is hovered / clicked.
-                            let px = tresp.interact_pointer_pos().unwrap_or(tr.min);
-                            let right_half = px.x > tr.center().x;
-                            if tresp.clicked() {
-                                state.nd_torrent_tab = right_half;
-                            }
-                            let tab_font = FontId::new(12.0, tokens::typography::semibold_family());
-                            for (sel, name, icon) in [
-                                (0.0, state.t("URL"), "link"),
-                                (1.0, state.t("Torrent"), "bolt"),
-                            ] {
-                                let b = egui::Rect::from_min_size(
-                                    pos2(
-                                        tr.min.x + 4.0 + sel * (half.x + 4.0),
-                                        tr.min.y + 4.0,
-                                    ),
-                                    half,
-                                );
-                                let is_active = (sel == 1.0) == state.nd_torrent_tab;
-                                let hovered = tresp.hovered() && (sel == 1.0) == right_half;
-                                let col = if is_active {
-                                    p.accent_strong
-                                } else if hovered {
-                                    p.text_muted
-                                } else {
-                                    p.text_dim
-                                };
-                                let tw = ui
-                                    .painter()
-                                    .layout_no_wrap(name.to_owned(), tab_font.clone(), col)
-                                    .size()
-                                    .x;
-                                let icon_w = 15.0;
-                                let gap = 6.0;
-                                let start_x = b.center().x - (icon_w + gap + tw) * 0.5;
-                                mi::paint_centered(
-                                    ui.painter(),
-                                    pos2(start_x + icon_w * 0.5, b.center().y),
-                                    icon,
-                                    icon_w,
-                                    col,
-                                );
-                                ui.painter().text(
-                                    pos2(start_x + icon_w + gap, b.center().y),
-                                    Align2::LEFT_CENTER,
-                                    name,
-                                    tab_font.clone(),
-                                    col,
-                                );
-                            }
+                    let half = vec2((tr.width() - 12.0) / 2.0, 32.0);
+                    let t = ui.ctx().animate_value_with_time(
+                        egui::Id::unique("nd-tabs"),
+                        if state.nd_torrent_tab { 1.0 } else { 0.0 },
+                        0.12,
+                    );
+                    let ind = egui::Rect::from_min_size(
+                        pos2(tr.min.x + 4.0 + t * (half.x + 4.0), tr.min.y + 4.0),
+                        half,
+                    );
+                    ui.painter().rect_filled(ind, CornerRadius::same(7), p.bg_card);
+                    ui.painter().rect_stroke(
+                        ind,
+                        CornerRadius::same(7),
+                        egui::Stroke::new(1.0, p.border),
+                        egui::StrokeKind::Inside,
+                    );
+                    let px = tresp.interact_pointer_pos().unwrap_or(tr.min);
+                    let right_half = px.x > tr.center().x;
+                    if tresp.clicked() {
+                        state.nd_torrent_tab = right_half;
+                    }
+                    let tab_font = FontId::new(12.0, tokens::typography::semibold_family());
+                    for (sel, name, icon) in [
+                        (0.0, state.t("URL"), "link"),
+                        (1.0, state.t("Torrent"), "bolt"),
+                    ] {
+                        let b = egui::Rect::from_min_size(
+                            pos2(tr.min.x + 4.0 + sel * (half.x + 4.0), tr.min.y + 4.0),
+                            half,
+                        );
+                        let is_active = (sel == 1.0) == state.nd_torrent_tab;
+                        let hovered = tresp.hovered() && (sel == 1.0) == right_half;
+                        let col = if is_active {
+                            p.accent_strong
+                        } else if hovered {
+                            p.text_muted
+                        } else {
+                            p.text_dim
+                        };
+                        let tw = ui
+                            .painter()
+                            .layout_no_wrap(name.to_owned(), tab_font.clone(), col)
+                            .size()
+                            .x;
+                        let icon_w = 15.0;
+                        let gap = 6.0;
+                        let start_x = b.center().x - (icon_w + gap + tw) * 0.5;
+                        mi::paint_centered(
+                            ui.painter(),
+                            pos2(start_x + icon_w * 0.5, b.center().y),
+                            icon,
+                            icon_w,
+                            col,
+                        );
+                        ui.painter().text(
+                            pos2(start_x + icon_w + gap, b.center().y),
+                            Align2::LEFT_CENTER,
+                            name,
+                            tab_font.clone(),
+                            col,
+                        );
+                    }
+                    // ── Body (`.nd-body`: fixed box pinned to `ND_W × body_h`, flush to tab strip & footer divider) ──
+                    let body_max = (screen.height() - header_h - ND_FOOTER - 40.0 - 32.0).max(180.0);
+                    let body_h = body_max.min(492.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(ND_W, body_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_min_size(vec2(ND_W, body_h));
+                            ui.set_max_size(vec2(ND_W, body_h));
+                            egui::ScrollArea::vertical()
+                                .id_salt("nd-body")
+                                .auto_shrink([false, false])
+                                .min_scrolled_height(body_h)
+                                .max_height(body_h)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
                             // ── Source sections ──
-                            ui.add_space(12.0);
+                            ui.add_space(6.0);
                             match tab {
                                 NdTab::Link => {
                                     let is_gh_repo = moonhunt_core::github::parse_github_repo_url(&state.add_url).is_some();
+                                    let is_yt_url = crate::youtube_ui::is_youtube_url(&state.add_url);
                                     let badge = if is_gh_repo {
                                         Some(state.t("GitHub Repo"))
+                                    } else if is_yt_url {
+                                        Some("YouTube")
                                     } else {
                                         host.as_deref()
                                     };
@@ -1007,6 +999,131 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                         Some("close"),
                                         focus_req,
                                     );
+                                    // YouTube dependency check banner: verifies yt-dlp, EJS,
+                                    // JS runtime, and FFmpeg are installed & configured, with a
+                                    // direct arrow button to Settings → Media.
+                                    if is_yt_url {
+                                        state.media.tools.ensure_loaded(cctx);
+                                        let ready_checked = state.media.tools.check_ready();
+                                        let missing = state.media.tools.missing_youtube_deps();
+                                        ui.add_space(8.0);
+                                        let r = nd_row(ui, if ready_checked && !missing.is_empty() { 48.0 } else { 36.0 });
+                                        let (bg, border_c, fg, icon, title_txt, sub_txt) = if !ready_checked {
+                                            (
+                                                p.hover_veil,
+                                                p.border_strong,
+                                                p.text_muted,
+                                                "hourglass_top",
+                                                "Checking YouTube dependencies...".to_owned(),
+                                                None,
+                                            )
+                                        } else if !missing.is_empty() {
+                                            let amber = Color32::from_rgb(0xff, 0xb7, 0x4d);
+                                            (
+                                                Color32::from_rgba_unmultiplied(255, 167, 38, 22),
+                                                Color32::from_rgba_unmultiplied(255, 167, 38, 64),
+                                                amber,
+                                                "warning",
+                                                "Media setup required".to_owned(),
+                                                Some(format!("Not configured: {}", missing.join(", "))),
+                                            )
+                                        } else {
+                                            let green = p.status_complete;
+                                            let browser_name = match state.media.dl.browser {
+                                                crate::screens::media::downloader::Browser::Firefox => "Firefox",
+                                                crate::screens::media::downloader::Browser::Chrome => "Chrome",
+                                            };
+                                            (
+                                                Color32::from_rgba_unmultiplied(green.r(), green.g(), green.b(), 18),
+                                                Color32::from_rgba_unmultiplied(green.r(), green.g(), green.b(), 52),
+                                                green,
+                                                "check_circle",
+                                                format!("YouTube tools ready · {browser_name} cookies"),
+                                                None,
+                                            )
+                                        };
+                                        ui.painter().rect_filled(r, CornerRadius::same(9), bg);
+                                        ui.painter().rect_stroke(
+                                            r,
+                                            CornerRadius::same(9),
+                                            Stroke::new(1.0, border_c),
+                                            StrokeKind::Inside,
+                                        );
+                                        mi::paint_centered(
+                                            ui.painter(),
+                                            pos2(r.min.x + 16.0, r.center().y),
+                                            icon,
+                                            16.0,
+                                            fg,
+                                        );
+                                        let go_sz = 26.0;
+                                        let go_btn = Rect::from_min_size(
+                                            pos2(r.max.x - 8.0 - go_sz, r.center().y - go_sz * 0.5),
+                                            vec2(go_sz, go_sz),
+                                        );
+                                        let go_rr = ui.interact(
+                                            go_btn,
+                                            egui::Id::unique("nd-yt-media-settings"),
+                                            Sense::click(),
+                                        );
+                                        if go_rr.hovered() {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            ui.painter().rect_filled(
+                                                go_btn,
+                                                CornerRadius::same(7),
+                                                Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 40),
+                                            );
+                                        } else {
+                                            ui.painter().rect_filled(
+                                                go_btn,
+                                                CornerRadius::same(7),
+                                                Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 20),
+                                            );
+                                        }
+                                        mi::paint_centered(
+                                            ui.painter(),
+                                            go_btn.center(),
+                                            "arrow_forward",
+                                            15.0,
+                                            fg,
+                                        );
+                                        if go_rr.clicked() {
+                                            want_open_media_settings = true;
+                                        }
+                                        go_rr.on_hover_text("Open Settings → Media");
+
+                                        let text_x = r.min.x + 32.0;
+                                        let text_max = (go_btn.min.x - 8.0 - text_x).max(40.0);
+                                        let clip_r = Rect::from_min_max(
+                                            pos2(text_x, r.min.y),
+                                            pos2(text_x + text_max, r.max.y),
+                                        );
+                                        let cp = ui.painter().with_clip_rect(clip_r);
+                                        if let Some(sub) = sub_txt {
+                                            cp.text(
+                                                pos2(text_x, r.center().y - 7.5),
+                                                Align2::LEFT_CENTER,
+                                                title_txt,
+                                                FontId::new(11.5, tokens::typography::semibold_family()),
+                                                fg,
+                                            );
+                                            cp.text(
+                                                pos2(text_x, r.center().y + 8.5),
+                                                Align2::LEFT_CENTER,
+                                                sub,
+                                                FontId::new(10.5, egui::FontFamily::default()),
+                                                p.text_muted,
+                                            );
+                                        } else {
+                                            cp.text(
+                                                pos2(text_x, r.center().y),
+                                                Align2::LEFT_CENTER,
+                                                title_txt,
+                                                FontId::new(11.5, tokens::typography::semibold_family()),
+                                                fg,
+                                            );
+                                        }
+                                    }
                                     // `.nd-addon-hint` — `matchedAddon`: "Handled by
                                     // {name}" plus a button that hands the URL to the
                                     // addon page (the embedded addon host is deferred,
@@ -1063,8 +1180,70 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                             p.bg_primary,
                                         );
                                     }
-                                    // `.nd-clipboard-badge`
-                                    if state.nd_pasted && !state.add_url.trim().is_empty() {
+                                    // `.nd-clipboard-badge` / Paste button
+                                    if state.add_url.trim().is_empty() {
+                                        state.nd_pasted = false;
+                                        let r = nd_row(ui, 26.0);
+                                        let label = state.t("Paste");
+                                        let tw = text_w(ui, label, 11.5);
+                                        let pill = egui::Rect::from_min_size(
+                                            pos2(r.min.x, r.min.y + 3.0),
+                                            vec2(9.0 + 13.0 + 5.0 + tw + 10.0, 22.0),
+                                        );
+                                        let resp = ui
+                                            .interact(
+                                                pill,
+                                                egui::Id::unique("nd-paste-btn"),
+                                                Sense::click(),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        let hov = resp.hovered();
+                                        ui.painter().rect_filled(
+                                            pill,
+                                            CornerRadius::same(5),
+                                            if hov {
+                                                mk::blend(p.bg_card, p.accent, 0.14)
+                                            } else {
+                                                p.hover_veil
+                                            },
+                                        );
+                                        ui.painter().rect_stroke(
+                                            pill,
+                                            CornerRadius::same(5),
+                                            Stroke::new(
+                                                1.0,
+                                                if hov { p.accent } else { p.border },
+                                            ),
+                                            StrokeKind::Inside,
+                                        );
+                                        let fg = if hov { p.accent_strong } else { p.text };
+                                        mi::paint_centered(
+                                            ui.painter(),
+                                            pos2(pill.min.x + 15.5, pill.center().y),
+                                            "content_paste",
+                                            13.0,
+                                            fg,
+                                        );
+                                        ui.painter().text(
+                                            pos2(pill.min.x + 27.0, pill.center().y),
+                                            Align2::LEFT_CENTER,
+                                            label,
+                                            FontId::new(11.5, tokens::typography::semibold_family()),
+                                            fg,
+                                        );
+                                        if resp.clicked() {
+                                            if let Ok(text) = moonhunt_core::clipboard::read_clipboard_text() {
+                                                let trimmed = text.trim();
+                                                if !trimmed.is_empty() {
+                                                    let url = moonhunt_core::clipboard::detect_and_extract_url(trimmed)
+                                                        .unwrap_or_else(|| trimmed.to_owned());
+                                                    state.add_url = url;
+                                                    state.nd_pasted = true;
+                                                    state.nd_autofill_filename();
+                                                }
+                                            }
+                                        }
+                                    } else if state.nd_pasted {
                                         let r = nd_row(ui, 22.0);
                                         let label = state.t("Pasted from clipboard");
                                         let tw = text_w(ui, label, 11.0);
@@ -1510,6 +1689,61 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                         Some("close"),
                                         false,
                                     );
+                                    if state.nd_magnet.trim().is_empty() {
+                                        let r = nd_row(ui, 26.0);
+                                        let label = state.t("Paste");
+                                        let tw = text_w(ui, label, 11.5);
+                                        let pill = egui::Rect::from_min_size(
+                                            pos2(r.min.x, r.min.y + 3.0),
+                                            vec2(9.0 + 13.0 + 5.0 + tw + 10.0, 22.0),
+                                        );
+                                        let resp = ui
+                                            .interact(
+                                                pill,
+                                                egui::Id::unique("nd-magnet-paste-btn"),
+                                                Sense::click(),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        let hov = resp.hovered();
+                                        ui.painter().rect_filled(
+                                            pill,
+                                            CornerRadius::same(5),
+                                            if hov {
+                                                mk::blend(p.bg_card, p.accent, 0.14)
+                                            } else {
+                                                p.hover_veil
+                                            },
+                                        );
+                                        ui.painter().rect_stroke(
+                                            pill,
+                                            CornerRadius::same(5),
+                                            Stroke::new(1.0, if hov { p.accent } else { p.border }),
+                                            StrokeKind::Inside,
+                                        );
+                                        let fg = if hov { p.accent_strong } else { p.text };
+                                        mi::paint_centered(
+                                            ui.painter(),
+                                            pos2(pill.min.x + 15.5, pill.center().y),
+                                            "content_paste",
+                                            13.0,
+                                            fg,
+                                        );
+                                        ui.painter().text(
+                                            pos2(pill.min.x + 27.0, pill.center().y),
+                                            Align2::LEFT_CENTER,
+                                            label,
+                                            FontId::new(11.5, tokens::typography::semibold_family()),
+                                            fg,
+                                        );
+                                        if resp.clicked() {
+                                            if let Ok(text) = moonhunt_core::clipboard::read_clipboard_text() {
+                                                let trimmed = text.trim();
+                                                if !trimmed.is_empty() {
+                                                    state.nd_magnet = trimmed.to_owned();
+                                                }
+                                            }
+                                        }
+                                    }
                                     ui.add_space(6.0);
                                     nd_hint(
                                         ui,
@@ -1671,7 +1905,11 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                             // ── Save As ──
                             ui.add_space(12.0);
                             nd_section_row(ui, &p, state.t("Save As"), Option::<&str>::None);
-                            let auto_ph = state.t("Auto-detect from URL");
+                            let auto_ph = if state.nd_torrent_tab {
+                                "Auto-detect from torrent"
+                            } else {
+                                state.t("Auto-detect from URL")
+                            };
                             nd_input(
                                 ui,
                                 &p,
@@ -1685,7 +1923,7 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                             // ── Save Location ──
                             ui.add_space(12.0);
                             nd_section_row(ui, &p, state.t("Save Location"), Option::<&str>::None);
-                            let folder_ph = state.t("Save path placeholder");
+                            let folder_ph = state.t("Default downloads folder");
                             nd_input(
                                 ui,
                                 &p,
@@ -1696,11 +1934,16 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 false,
                             );
 
-                            // ── Connections (ConnectionSelector stepper) ──
+                            // ── Connections (URL tab only — BitTorrent uses global peer limits) ──
+                            if matches!(tab, NdTab::Link) {
                             ui.add_space(12.0);
                             nd_section_row(ui, &p, state.t("Connections"), Option::<&str>::None);
-                            let (srow, _) = ui.allocate_exact_size(vec2(ND_W, 36.0), Sense::hover());
-                            let srow = srow.shrink2(vec2(16.0, 0.0));
+                            let avail_w = ui.available_width();
+                            let (srow, _) = ui.allocate_exact_size(vec2(avail_w, 36.0), Sense::hover());
+                            let srow = egui::Rect::from_min_size(
+                                pos2(srow.min.x + ND_PAD, srow.min.y),
+                                vec2(ND_W - 2.0 * ND_PAD, 36.0),
+                            );
                             // `.cs-stepper`: one bordered 32px pill — two 30px
                             // `.cs-step` buttons around a 44px `.cs-input` well
                             // with left/right hairlines.
@@ -1736,19 +1979,66 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 "remove",
                                 state.nd_connections <= 1,
                             ) {
-                                state.nd_connections = (state.nd_connections as i32 - 1).max(1) as u32;
+                                state.nd_connections = state.nd_connections.saturating_sub(1).clamp(1, 64);
+                                state.nd_connections_text = state.nd_connections.to_string();
                             }
-                            ui.painter().text(
-                                well.center(),
-                                Align2::CENTER_CENTER,
-                                format!("{}", state.nd_connections),
-                                FontId::new(12.0, tokens::typography::semibold_family()),
-                                p.text,
+                            let conn_id = egui::Id::unique("nd-conn-input");
+                            let conn_focused = ui.ctx().memory(|m| m.has_focus(conn_id));
+                            if !conn_focused {
+                                let clamped = state.nd_connections.clamp(1, 64);
+                                state.nd_connections = clamped;
+                                if state.nd_connections_text.parse::<u32>().ok() != Some(clamped) {
+                                    state.nd_connections_text = clamped.to_string();
+                                }
+                            }
+                            let well_inner = well.shrink2(vec2(4.0, 6.0));
+                            let mut conn_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(well_inner)
+                                    .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
                             );
+                            let resp = conn_ui.add(
+                                egui::TextEdit::singleline(&mut state.nd_connections_text)
+                                    .id(conn_id)
+                                    .frame(egui::Frame::NONE)
+                                    .align(Align2::CENTER_CENTER)
+                                    .font(FontId::new(12.0, tokens::typography::semibold_family()))
+                                    .text_color(p.text),
+                            );
+                            if resp.changed() {
+                                state.nd_connections_text.retain(|c| c.is_ascii_digit());
+                                if !state.nd_connections_text.is_empty() {
+                                    if let Ok(v) = state.nd_connections_text.parse::<u32>() {
+                                        if v > 64 {
+                                            state.nd_connections = 64;
+                                            state.nd_connections_text = "64".to_owned();
+                                        } else if v >= 1 {
+                                            state.nd_connections = v;
+                                        }
+                                    } else {
+                                        state.nd_connections = 64;
+                                        state.nd_connections_text = "64".to_owned();
+                                    }
+                                }
+                            }
+                            if resp.lost_focus() {
+                                let clamped = state.nd_connections.clamp(1, 64);
+                                state.nd_connections = clamped;
+                                state.nd_connections_text = clamped.to_string();
+                            }
                             let prect =
                                 egui::Rect::from_min_max(pos2(cs.max.x - 30.0, cs.min.y), cs.max);
-                            if nd_step_btn(ui, &p, prect, "nd-conn-plus", "add", false) {
-                                state.nd_connections += 1;
+                            if nd_step_btn(
+                                ui,
+                                &p,
+                                prect,
+                                "nd-conn-plus",
+                                "add",
+                                state.nd_connections >= 64,
+                            ) {
+                                state.nd_connections = (state.nd_connections + 1).clamp(1, 64);
+                                state.nd_connections_text = state.nd_connections.to_string();
+                            }
                             }
 
                             // ── Categories (URL tab only) ──
@@ -2116,10 +2406,11 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                             }
 
                             ui.add_space(8.0); // `.nd-body` padding-bottom
-                        });
+                                });
+                        },
+                    );
 
                     // ── Footer ──
-                    ui.add_space(12.0);
                     let (f_rect, _) =
                         ui.allocate_exact_size(vec2(ND_W, ND_FOOTER), Sense::hover());
                     ui.painter().rect_filled(
@@ -2235,6 +2526,12 @@ fn new_download_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
             state.show_new_download = false;
             state.nd_clear_source();
         }
+    }
+    if want_open_media_settings {
+        state.show_new_download = false;
+        state.nd_dd_open = None;
+        state.screen = crate::state::Screen::Settings;
+        state.settings_cat = crate::state::SettingsCat::Media;
     }
     if want_show_dup {
         // `bringToExistingDownload`: close, land on the list, announce it.
@@ -2985,7 +3282,7 @@ fn nd_submit_url(state: &mut UiState, cctx: &Ctx) {
         &final_name,
         &base,
     );
-    let connections = state.nd_connections.max(1);
+    let connections = state.nd_connections.clamp(1, 64);
     // rememberRequestedConnections(url, connections)
     let url_norm = state.add_url.trim().to_lowercase();
     state.nd_conn_memory.retain(|(u, _)| *u != url_norm);
@@ -3051,6 +3348,14 @@ fn nd_submit_torrent(state: &mut UiState, cctx: &Ctx) {
         state.toast(false, "Provide at least one .torrent file or a magnet link");
         return;
     }
+    if state
+        .nd_torrents
+        .iter()
+        .any(|t| !t.files.is_empty() && t.selected_count() == 0)
+    {
+        state.toast(false, "Select at least one file to download from the torrent");
+        return;
+    }
     state.nd_is_adding = true;
     let entries: Vec<(String, Option<Vec<u32>>)> = state
         .nd_torrents
@@ -3082,12 +3387,39 @@ fn nd_submit_torrent(state: &mut UiState, cctx: &Ctx) {
                 .await
             {
                 Ok(r) => {
-                    let ok = serde_json::from_str::<serde_json::Value>(&r)
+                    if let Some(gid) = serde_json::from_str::<serde_json::Value>(&r)
                         .ok()
-                        .and_then(|v| v.get("gid").cloned())
-                        .map(|g| g.is_string())
-                        .unwrap_or(true);
-                    if ok {
+                        .and_then(|v| v.get("gid").and_then(|g| g.as_str()).map(str::to_owned))
+                    {
+                        added += 1;
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as i64;
+                        let fname = std::path::Path::new(path)
+                            .file_stem()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("Torrent")
+                            .to_string();
+                        let _ = moonhunt_core::db::upsert_download(
+                            app.clone(),
+                            moonhunt_core::state::DownloadRecord {
+                                gid,
+                                filename: fname,
+                                url: path.clone(),
+                                size: "0 B".to_string(),
+                                status: "active".to_string(),
+                                progress: 0,
+                                added_at: now_ms,
+                                path: dir.clone(),
+                                connections: None,
+                                source: Some("torrent".to_string()),
+                                ytdlp_token: None,
+                                proxy: None,
+                                size_bytes: None,
+                            },
+                        );
+                    } else {
                         added += 1;
                     }
                 }
@@ -3101,8 +3433,45 @@ fn nd_submit_torrent(state: &mut UiState, cctx: &Ctx) {
             }
         }
         if !magnet.is_empty() {
-            match moonhunt_core::aria2::add_torrent(Some(magnet), None, dir.clone(), None).await {
-                Ok(_) => added += 1,
+            match moonhunt_core::aria2::add_torrent(Some(magnet.clone()), None, dir.clone(), None).await {
+                Ok(r) => {
+                    added += 1;
+                    if let Some(gid) = serde_json::from_str::<serde_json::Value>(&r)
+                        .ok()
+                        .and_then(|v| v.get("gid").and_then(|g| g.as_str()).map(str::to_owned))
+                    {
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as i64;
+                        let fname = magnet
+                            .split("&dn=")
+                            .nth(1)
+                            .or_else(|| magnet.split("?dn=").nth(1))
+                            .and_then(|s| s.split('&').next())
+                            .map(|s| s.replace('+', " "))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "Magnet".to_string());
+                        let _ = moonhunt_core::db::upsert_download(
+                            app.clone(),
+                            moonhunt_core::state::DownloadRecord {
+                                gid,
+                                filename: fname,
+                                url: magnet,
+                                size: "0 B".to_string(),
+                                status: "active".to_string(),
+                                progress: 0,
+                                added_at: now_ms,
+                                path: dir.clone(),
+                                connections: None,
+                                source: Some("magnet".to_string()),
+                                ytdlp_token: None,
+                                proxy: None,
+                                size_bytes: None,
+                            },
+                        );
+                    }
+                }
                 Err(e) => {
                     app.emit(
                         "nd-add-done",
@@ -3910,7 +4279,7 @@ const DM_HEADER_H: f32 = 71.0;
 const DM_TABS_H: f32 = 43.0;
 const DM_FOOTER_H: f32 = 59.5;
 /// `.dm-table th { width: 130px }`.
-const DM_TH_W: f32 = 130.0;
+const DM_TH_W: f32 = 152.0;
 /// `.dm-table tr` heights: plain text row, chip/pill row (12px × 1.4 line +
 /// 3px × 2 padding), row holding a 34px `.dm-icon-btn`.
 const DM_ROW_H: f32 = 37.5;
@@ -4002,8 +4371,9 @@ fn dm_file_icon(name: &str) -> &'static str {
 fn dm_status_icon(s: Status) -> &'static str {
     match s {
         Status::Active => "play_circle",
+        Status::Seeding => "cloud_upload",
         Status::Complete => "check_circle",
-        Status::Paused => "pause_circle",
+        Status::Paused => "pause_circle_filled",
         Status::Error => "error",
         Status::Waiting => "schedule",
         Status::Removed => "cancel",
@@ -4015,6 +4385,7 @@ fn dm_status_icon(s: Status) -> &'static str {
 fn dm_status_label(s: Status) -> &'static str {
     match s {
         Status::Active => "Active",
+        Status::Seeding => "Seeding",
         Status::Complete => "Completed",
         Status::Paused => "Paused",
         Status::Error => "Failed",
@@ -4180,7 +4551,7 @@ fn dm_pill(ui: &Ui, at: Pos2, label: &str, pill: &DmPill) -> Rect {
 }
 
 /// `.dm-progress-cell` — track (max 160×6, r3) + `min-width: 38px` pct.
-fn dm_progress(ui: &Ui, p: &Palette, rect: Rect, pct: f32) {
+fn dm_progress(ui: &Ui, p: &Palette, rect: Rect, pct: f32, status: Status) {
     let pct = pct.clamp(0.0, 100.0);
     let font = FontId::new(13.0, tokens::typography::semibold_family());
     let label = format!("{pct:.0}%");
@@ -4188,17 +4559,23 @@ fn dm_progress(ui: &Ui, p: &Palette, rect: Rect, pct: f32) {
     let gap = 10.0;
     let track_w = (rect.width() - gap - lw.max(38.0)).clamp(0.0, 160.0);
     let cy = rect.center().y;
+    let fill_col = match status {
+        Status::Seeding => Status::Seeding.color(),
+        Status::Complete => p.status_complete,
+        Status::Paused => p.status_paused,
+        Status::Error => p.status_error,
+        Status::Removed => p.status_cancelled,
+        _ => p.accent,
+    };
     let track = Rect::from_min_size(pos2(rect.min.x, cy - 3.0), vec2(track_w, 6.0));
     ui.painter()
-        .rect_filled(track, CornerRadius::same(3), mk::blend(p.bg_card, p.accent, 0.10));
+        .rect_filled(track, CornerRadius::same(3), mk::blend(p.bg_card, fill_col, 0.14));
     let fill = track_w * pct / 100.0;
     if fill > 0.0 {
-        // `.dm-progress-fill` is `linear-gradient(accent → accent .7)`; egui
-        // shapes carry a flat fill, so the leading tone is used.
         ui.painter().rect_filled(
             Rect::from_min_max(track.min, pos2(track.min.x + fill, track.max.y)),
             CornerRadius::same(3),
-            p.accent,
+            fill_col,
         );
     }
     ui.painter()
@@ -4519,6 +4896,9 @@ fn dm_format_log_time(ms: i64) -> String {
 /// (aria2's `startTime`) is read as local time, which is how the browser's
 /// `new Date(iso)` treats it.
 fn dm_iso_to_ms(s: &str) -> Option<i64> {
+    if !s.is_ascii() {
+        return None;
+    }
     let b = s.as_bytes();
     if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' {
         return None;
@@ -4595,6 +4975,7 @@ fn dm_format_dt_value(v: &serde_json::Value) -> String {
 }
 
 /// `shortenPath()` — first `PATH_PREVIEW_MAX` characters plus `…`.
+#[allow(dead_code)]
 fn dm_shorten_path(value: &str) -> String {
     if value.is_empty() {
         return "-".to_owned();
@@ -4845,7 +5226,8 @@ fn dm_serialize_proxy(state: &UiState) -> String {
     } else {
         String::new()
     };
-    format!("http://{creds}{host}:{port}")
+    let scheme = if state.dm_proxy_type == "socks5" { "socks5" } else { "http" };
+    format!("{scheme}://{creds}{host}:{port}")
 }
 
 // ─── Download details modal — view model, open-edge fetches, shell ──────────
@@ -4917,11 +5299,15 @@ fn dm_view(state: &UiState) -> Option<DmView> {
             size_text: dm_str(row, "size"),
             added_at: row.get("added_at").and_then(|v| v.as_i64()).unwrap_or(0),
             speed: 0,
+            upload_speed: 0,
+            uploaded: 0,
             connections: row.get("connections").and_then(|v| v.as_i64()).map(|n| n as u32),
+            leechers: None,
             remaining_seconds: None,
             error_message: dm_str(row, "errorMessage"),
             error_code: String::new(),
             is_yt: false,
+            is_torrent: false,
             progress: row.get("progress").and_then(|v| v.as_i64()).unwrap_or(0) as f32,
             file_state: row
                 .get("fileState")
@@ -4953,12 +5339,23 @@ fn dm_view(state: &UiState) -> Option<DmView> {
         .unwrap_or("")
         .to_owned();
     let status = details
-        .map(|d| Status::parse(&dm_str(d, "status")))
+        .map(|d| {
+            let is_seeder = d
+                .get("seeder")
+                .and_then(|v| v.as_str().map(|s| s == "true").or_else(|| v.as_bool()))
+                .unwrap_or(false);
+            match Status::parse(&dm_str(d, "status")) {
+                Status::Active if is_seeder => Status::Seeding,
+                s => s,
+            }
+        })
         .unwrap_or(Status::Waiting);
     let total = details.and_then(|d| dm_num(d, "totalLength")).unwrap_or(0);
     let completed = details
         .and_then(|d| dm_num(d, "completedLength"))
         .unwrap_or(0);
+    let upload_speed = details.and_then(|d| dm_num(d, "uploadSpeed")).unwrap_or(0);
+    let uploaded = details.and_then(|d| dm_num(d, "uploadLength")).unwrap_or(0);
     let vm = DownloadVm {
         gid,
         filename,
@@ -4969,14 +5366,20 @@ fn dm_view(state: &UiState) -> Option<DmView> {
         completed,
         size_text: String::new(),
         added_at: 0,
-        speed: 0,
+        speed: details.and_then(|d| dm_num(d, "downloadSpeed")).unwrap_or(0),
+        upload_speed,
+        uploaded,
         connections: details
             .and_then(|d| dm_num(d, "connections"))
+            .map(|n| n as u32),
+        leechers: details
+            .and_then(|d| dm_num(d, "leechers"))
             .map(|n| n as u32),
         remaining_seconds: None,
         error_message: dm_error_message(details),
         error_code: String::new(),
         is_yt: false,
+        is_torrent: details.and_then(|d| d.get("bittorrent").or_else(|| d.get("infoHash"))).is_some(),
         progress: if total > 0 {
             completed as f32 / total as f32 * 100.0
         } else {
@@ -5287,26 +5690,25 @@ fn dm_header(ui: &mut Ui, state: &mut UiState, v: &DmView, w: f32) {
     let _ = name_w;
     // `.dm-meta-row { margin-top: 3px }` — gid 11 mono .7, `•` 10 .4, badge.
     let meta_font = FontId::new(11.0, egui::FontFamily::Monospace);
-    let badge_label = if v.is_yt {
-        "YouTube / yt-dlp"
+    let bt_col = Color32::from_rgb(0xb3, 0x9d, 0xdb);
+    let mag_col = Color32::from_rgb(0x38, 0xbd, 0xf8);
+    let (badge_label, badge_icon, badge_fg, badge_base) = if v.is_yt {
+        ("YouTube / yt-dlp", "smart_display", p.status_error, p.status_error)
+    } else if v.vm.is_magnet() {
+        ("Magnet", "link", mag_col, mag_col)
+    } else if v.vm.is_torrent {
+        ("BitTorrent", "hub", bt_col, bt_col)
     } else {
-        "HTTP / FTP"
+        ("HTTP / FTP", "cloud_download", p.accent_strong, p.accent)
     };
     let badge = DmPill {
         pad_x: 8.0,
         pad_y: 2.0,
         gap: 4.0,
-        icon: Some((
-            if v.is_yt { "smart_display" } else { "cloud_download" },
-            13.0,
-        )),
+        icon: Some((badge_icon, 13.0)),
         font: FontId::new(10.5, tokens::typography::semibold_family()),
-        fg: if v.is_yt { p.status_error } else { p.accent_strong },
-        bg: Some(mk::blend(
-            p.bg_card,
-            if v.is_yt { p.status_error } else { p.accent },
-            0.08,
-        )),
+        fg: badge_fg,
+        bg: Some(mk::blend(p.bg_card, badge_base, 0.10)),
     };
     let _badge_w = dm_pill_w(ui, badge_label, &badge);
     let (gid_w, gid_h) = dm_text_size(ui, "000000000000", &meta_font);
@@ -5527,15 +5929,23 @@ fn dm_general(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cw: f32
     let details = data.as_ref();
     let vm = &v.vm;
     let active = vm.status == Status::Active;
+    let seeding = vm.status == Status::Seeding;
+    let upload_speed = vm
+        .upload_speed
+        .max(details.and_then(|d| dm_num(d, "uploadSpeed")).unwrap_or(0));
+    let uploaded = vm
+        .uploaded
+        .max(details.and_then(|d| dm_num(d, "uploadLength")).unwrap_or(0));
 
     // ── Transfer ──
     dm_section_title(ui, p, state.t("Transfer"), 10.0);
     let speed_row = vm.speed > 0 && active;
-    // Status / Progress / Size, plus Speed and ETA while the row is active.
+    let upload_row = seeding || (vm.is_torrent && (upload_speed > 0 || uploaded > 0));
+    // Status / Progress / Size, plus Speed/ETA while downloading, Upload while seeding, and Created.
     {
         let (_, td) = dm_tr(ui, p, cw, state.t("Status"), DM_ROW_H, true, false);
         // `.dm-status-badge` — status-colored 16px glyph + 12.5/600 label
-        // (`gap: 5px`), text keeps the td's `--text`.
+        // (`gap: 6px`), text keeps the td's `--text`.
         let cy = td.center().y;
         mi::paint_centered(
             ui.painter(),
@@ -5545,9 +5955,9 @@ fn dm_general(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cw: f32
             vm.status.color(),
         );
         ui.painter().text(
-            pos2(td.min.x + 8.0 + 16.0 + 5.0, cy),
+            pos2(td.min.x + 16.0 + 6.0, cy),
             Align2::LEFT_CENTER,
-            dm_status_label(vm.status),
+            state.t(dm_status_label(vm.status)),
             FontId::new(12.5, tokens::typography::semibold_family()),
             p.text,
         );
@@ -5555,12 +5965,14 @@ fn dm_general(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cw: f32
     {
         let (_, td) = dm_tr(ui, p, cw, state.t("Progress"), DM_ROW_H, false, false);
         // `.dm-progress-cell` — whole-percent fill + `{pct}%` label.
-        dm_progress(ui, p, td, vm.progress.round());
+        dm_progress(ui, p, td, vm.progress.round(), vm.status);
     }
     {
-        let (_, td) = dm_tr(ui, p, cw, state.t("Size"), DM_ROW_H, false, !(speed_row || active));
+        let (_, td) = dm_tr(ui, p, cw, state.t("Size"), DM_ROW_H, false, false);
         // `Number(totalLength) ? formatFileSize(…) : (totalLength || '—')`.
-        let total_len = details.and_then(|d| dm_num(d, "totalLength")).unwrap_or(0);
+        let total_len = details
+            .and_then(|d| dm_num(d, "totalLength"))
+            .unwrap_or(vm.total);
         let txt = if total_len > 0 {
             moonhunt_core::util::format_bytes(total_len)
         } else {
@@ -5580,7 +5992,7 @@ fn dm_general(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cw: f32
         );
     }
     if speed_row {
-        let (_, td) = dm_tr(ui, p, cw, state.t("Speed"), DM_ROW_H, false, !active);
+        let (_, td) = dm_tr(ui, p, cw, state.t("Speed"), DM_ROW_H, false, false);
         // `.dm-speed-cell` — accent-strong / 600.
         ui.painter().text(
             pos2(td.min.x, td.center().y),
@@ -5591,11 +6003,50 @@ fn dm_general(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cw: f32
         );
     }
     if active {
-        let (_, td) = dm_tr(ui, p, cw, state.t("ETA"), DM_ROW_H, false, true);
+        let (_, td) = dm_tr(ui, p, cw, state.t("ETA"), DM_ROW_H, false, false);
         ui.painter().text(
             pos2(td.min.x, td.center().y),
             Align2::LEFT_CENTER,
             dm_format_remaining(vm.remaining_seconds),
+            FontId::new(13.0, egui::FontFamily::default()),
+            p.text,
+        );
+    }
+    if upload_row {
+        let seeding_col = Status::Seeding.color();
+        let (_, td) = dm_tr(ui, p, cw, state.t("Upload"), DM_ROW_H, false, false);
+        let up_txt = if uploaded > 0 {
+            format!(
+                "{}/s  •  {} {}",
+                moonhunt_core::util::format_bytes(upload_speed),
+                moonhunt_core::util::format_bytes(uploaded),
+                state.t("uploaded"),
+            )
+        } else {
+            format!("{}/s", moonhunt_core::util::format_bytes(upload_speed))
+        };
+        ui.painter().text(
+            pos2(td.min.x, td.center().y),
+            Align2::LEFT_CENTER,
+            up_txt,
+            FontId::new(13.0, tokens::typography::semibold_family()),
+            seeding_col,
+        );
+    }
+    {
+        let (_, td) = dm_tr(ui, p, cw, state.t("Created"), DM_ROW_H, false, true);
+        let created_ts = v
+            .added_at
+            .filter(|&t| t > 0)
+            .or_else(|| (vm.added_at > 0).then_some(vm.added_at));
+        let created_txt = match created_ts {
+            Some(ms) => dm_format_dt(ms),
+            None => "—".to_owned(),
+        };
+        ui.painter().text(
+            pos2(td.min.x, td.center().y),
+            Align2::LEFT_CENTER,
+            created_txt,
             FontId::new(13.0, egui::FontFamily::default()),
             p.text,
         );
@@ -5616,59 +6067,223 @@ fn dm_general(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cw: f32
         bg: Some(bg),
     };
     {
-        let (_, td) = dm_tr(ui, p, cw, state.t("Connections"), DM_ROW_H_CHIP, true, false);
+        let (_, td) = dm_tr(
+            ui,
+            p,
+            cw,
+            if vm.is_torrent { "Peers" } else { state.t("Connections") },
+            DM_ROW_H_CHIP,
+            true,
+            false,
+        );
         let pill = chip(
-            Some("layers"),
+            Some(if vm.is_torrent { "hub" } else { "layers" }),
             p.accent_strong,
             mk::blend(p.bg_card, p.accent, 0.08),
         );
-        let n = vm.connections.unwrap_or(1);
+        let n = vm.connections.unwrap_or(if vm.is_torrent { 0 } else { 1 });
         dm_pill(ui, pos2(td.min.x, td.center().y), &n.to_string(), &pill);
     }
     {
-        let (_, td) = dm_tr(ui, p, cw, state.t("Active Connections"), DM_ROW_H_CHIP, false, false);
+        let (_, td) = dm_tr(
+            ui,
+            p,
+            cw,
+            if seeding && vm.is_torrent {
+                "Active Leechers"
+            } else if vm.is_torrent {
+                "Active Peers"
+            } else {
+                state.t("Active Connections")
+            },
+            DM_ROW_H_CHIP,
+            false,
+            false,
+        );
         let pill = chip(
             Some("device_hub"),
             p.accent_strong,
             mk::blend(p.bg_card, p.accent, 0.08),
         );
-        // Live aria2 connection count (`connections` from tellActive/tellStatus);
-        // 0 once the transfer stops. This was previously a hardcoded "1".
-        let n = if active { vm.connections.unwrap_or(0) } else { 0 };
+        // Live aria2 peer/leecher count (`aria2.getPeers`); 0 once stopped.
+        let n = if seeding && vm.is_torrent {
+            vm.leechers.unwrap_or(0)
+        } else if active || seeding {
+            vm.connections.unwrap_or(0)
+        } else {
+            0
+        };
         dm_pill(ui, pos2(td.min.x, td.center().y), &n.to_string(), &pill);
     }
     {
-        let (_, td) = dm_tr(ui, p, cw, state.t("Priority"), DM_ROW_H_CHIP, false, false);
-        // `.dm-priority.normal` — neutral `#69708a` wash.
-        let pill = chip(
-            None,
-            p.text_dim,
-            mk::blend(p.bg_card, Color32::from_rgb(0x69, 0x70, 0x8a), 0.08),
-        );
-        dm_pill(ui, pos2(td.min.x, td.center().y), state.t("Normal"), &pill);
-    }
-    {
         let (_, td) = dm_tr(ui, p, cw, state.t("Source"), DM_ROW_H_CHIP, false, false);
-        let pill = if v.is_yt {
-            chip(None, p.status_error, mk::blend(p.bg_card, p.status_error, 0.08))
+        let bt_col = Color32::from_rgb(0xb3, 0x9d, 0xdb);
+        let mag_col = Color32::from_rgb(0x38, 0xbd, 0xf8);
+        let (pill, label) = if v.is_yt {
+            (
+                chip(Some("smart_display"), p.status_error, mk::blend(p.bg_card, p.status_error, 0.08)),
+                state.t("YouTube (yt-dlp)"),
+            )
+        } else if vm.is_magnet() {
+            (
+                chip(Some("link"), mag_col, mk::blend(p.bg_card, mag_col, 0.12)),
+                "Magnet",
+            )
+        } else if vm.is_torrent {
+            (
+                chip(Some("hub"), bt_col, mk::blend(p.bg_card, bt_col, 0.12)),
+                "BitTorrent",
+            )
         } else {
-            chip(None, p.accent_strong, mk::blend(p.bg_card, p.accent, 0.08))
+            (
+                chip(None, p.accent_strong, mk::blend(p.bg_card, p.accent, 0.08)),
+                state.t("HTTP / FTP"),
+            )
         };
-        let label = if v.is_yt { state.t("YouTube (yt-dlp)") } else { state.t("HTTP / FTP") };
         dm_pill(ui, pos2(td.min.x, td.center().y), label, &pill);
     }
     {
-        let (_, td) = dm_tr(ui, p, cw, state.t("Proxy"), DM_ROW_H_CHIP, false, true);
-        // `.dm-source-tag.direct` for an empty per-download proxy string.
-        let pill = if v.proxy.is_empty() {
-            chip(None, p.text_dim, p.hover_veil)
+        let (_, td) = dm_tr(ui, p, cw, state.t("Proxy"), DM_ROW_H_CHIP, false, false);
+        let global_px = &state.settings;
+        let global_active = !global_px.proxy_host.trim().is_empty()
+            && global_px.proxy_port > 0
+            && !matches!(global_px.proxy_type.trim().to_ascii_lowercase().as_str(), "none" | "direct");
+        let (pill, label_owned) = if !v.proxy.is_empty() {
+            (
+                chip(Some("vpn_lock"), p.accent_strong, mk::blend(p.bg_card, p.accent, 0.10)),
+                v.proxy.clone(),
+            )
+        } else if global_active {
+            let proto = if global_px.proxy_type.trim().is_empty() {
+                "http"
+            } else {
+                global_px.proxy_type.trim()
+            };
+            (
+                chip(Some("public"), p.accent_strong, mk::blend(p.bg_card, p.accent, 0.10)),
+                format!("Global · {proto}://{}:{}", global_px.proxy_host.trim(), global_px.proxy_port),
+            )
         } else {
-            let mut c = chip(None, p.text, p.text);
-            c.bg = None;
-            c
+            (
+                chip(None, p.text_dim, p.hover_veil),
+                "Direct".to_owned(),
+            )
         };
-        let label = if v.proxy.is_empty() { "Direct" } else { v.proxy.as_str() };
-        dm_pill(ui, pos2(td.min.x, td.center().y), label, &pill);
+        dm_pill(ui, pos2(td.min.x, td.center().y), &label_owned, &pill);
+    }
+    {
+        let is_magnet = vm.is_magnet();
+        let row_label = if is_magnet {
+            "Magnet Link"
+        } else if vm.is_torrent {
+            "Torrent File"
+        } else {
+            state.t("Link")
+        };
+        let (_, td) = dm_tr(ui, p, cw, row_label, DM_ROW_H_BTN, false, true);
+        let btn_sz = 28.0;
+        let gap = 4.0;
+        let mut right_x = td.max.x;
+
+        let mut want_browse_torrent = false;
+        let mut want_delete_torrent = false;
+
+        if vm.is_torrent && !is_magnet {
+            let del_rect = Rect::from_min_size(
+                pos2(right_x - btn_sz, td.center().y - btn_sz * 0.5),
+                vec2(btn_sz, btn_sz),
+            );
+            right_x = del_rect.min.x - gap;
+            if !vm.url.is_empty() {
+                if dm_icon_btn(ui, p, del_rect, "delete", "dm-del-torrent") {
+                    want_delete_torrent = true;
+                }
+            }
+            let pick_rect = Rect::from_min_size(
+                pos2(right_x - btn_sz, td.center().y - btn_sz * 0.5),
+                vec2(btn_sz, btn_sz),
+            );
+            right_x = pick_rect.min.x - gap;
+            let pick_rr = ui.interact(pick_rect, egui::Id::unique("dm-pick-torrent"), Sense::click());
+            if pick_rr.hovered() {
+                ui.painter().rect_filled(pick_rect, CornerRadius::same(8), p.hover_veil);
+            }
+            mi::paint_centered(
+                ui.painter(),
+                pick_rect.center(),
+                "folder_open",
+                15.0,
+                if pick_rr.hovered() { p.accent_strong } else { p.text_dim },
+            );
+            if pick_rr.clicked() {
+                want_browse_torrent = true;
+            }
+            pick_rr.on_hover_text("Select or change .torrent file");
+        }
+
+        if !vm.url.is_empty() {
+            let copy_rect = Rect::from_min_size(
+                pos2(right_x - btn_sz, td.center().y - btn_sz * 0.5),
+                vec2(btn_sz, btn_sz),
+            );
+            right_x = copy_rect.min.x - gap;
+            if dm_icon_btn(ui, p, copy_rect, "content_copy", "dm-gen-copy-url") {
+                ui.ctx().copy_text(vm.url.clone());
+                state.toast(true, "Copied to clipboard");
+            }
+        }
+
+        let font = FontId::new(12.0, egui::FontFamily::default());
+        let text_max = (right_x - 8.0 - td.min.x).max(40.0);
+        let display = if vm.url.is_empty() {
+            if vm.is_torrent {
+                "Not linked (click folder to select .torrent)".to_owned()
+            } else {
+                "—".to_owned()
+            }
+        } else {
+            dm_ellipsize(ui, &vm.url, &font, text_max)
+        };
+        let text_r = Rect::from_min_max(pos2(td.min.x, td.min.y), pos2(right_x - 6.0, td.max.y));
+        ui.painter().with_clip_rect(text_r).text(
+            pos2(td.min.x, td.center().y),
+            Align2::LEFT_CENTER,
+            &display,
+            font,
+            if vm.url.is_empty() { p.text_dim } else { p.text },
+        );
+        if !vm.url.is_empty() {
+            let hover_rr = ui.interact(text_r, egui::Id::unique("dm-gen-url-tip"), Sense::hover());
+            hover_rr.on_hover_text(&vm.url);
+        }
+
+        if want_browse_torrent {
+            if let Some(picked) = rfd::FileDialog::new()
+                .add_filter("Torrent files", &["torrent"])
+                .pick_file()
+            {
+                let new_path = picked.to_string_lossy().to_string();
+                let gid = vm.gid.clone();
+                if let Some(d) = state.downloads.iter_mut().find(|d| d.gid == gid) {
+                    d.url = new_path.clone();
+                }
+                let _ = moonhunt_core::db::update_download_url(&gid, &new_path);
+                state.toast(true, "Torrent file updated");
+            }
+        }
+        if want_delete_torrent {
+            let gid = vm.gid.clone();
+            let old_url = vm.url.clone();
+            let p_path = std::path::Path::new(&old_url);
+            if p_path.is_file() {
+                let _ = std::fs::remove_file(p_path);
+            }
+            if let Some(d) = state.downloads.iter_mut().find(|d| d.gid == gid) {
+                d.url.clear();
+            }
+            let _ = moonhunt_core::db::update_download_url(&gid, "");
+            state.toast(true, "Torrent file removed");
+        }
     }
     dm_section_gap(ui);
 
@@ -5693,12 +6308,14 @@ fn dm_general(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cw: f32
     // `.dm-file-table-wrapper` — `r10 border1 overflow hidden max-height 240`.
     let wrap_h = (DM_FILE_HEAD_H + DM_FILE_ROW_H * files.len() as f32).min(240.0);
     let r = dm_body_row(ui, wrap_h);
+    ui.painter()
+        .rect_filled(r, CornerRadius::same(10), mk::blend(p.bg_card, Color32::WHITE, 0.015));
     ui.scope_builder(
-        egui::UiBuilder::new().max_rect(r).id_salt("dm-file-wrap"),
+        egui::UiBuilder::new().max_rect(r.shrink(1.0)).id_salt("dm-file-wrap"),
         |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("dm-file-table")
-                .max_height(r.height())
+                .max_height((r.height() - 2.0).max(40.0))
                 .show(ui, |ui| {
                     let width = ui.available_width();
                     // `colgroup` 30 / 13 / 19 / 38 %.
@@ -5708,9 +6325,13 @@ fn dm_general(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cw: f32
                         width * 0.19,
                         width * 0.38,
                     ];
-                    // `thead` — hover-bg, 11/700 uppercase, 1px border rule.
+                    // `thead` — hover-bg with top corners rounded to match outer r10 border.
                     let (hr, _) = ui.allocate_exact_size(vec2(width, DM_FILE_HEAD_H), Sense::hover());
-                    ui.painter().rect_filled(hr, CornerRadius::same(0), p.hover_veil);
+                    ui.painter().rect_filled(
+                        hr,
+                        CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 },
+                        p.hover_veil,
+                    );
                     ui.painter().rect_filled(
                         Rect::from_min_max(pos2(hr.min.x, hr.max.y - 1.0), hr.max),
                         CornerRadius::same(0),
@@ -5872,10 +6493,9 @@ fn dm_network(ui: &mut Ui, p: &Palette, v: &DmView, state: &mut UiState, cctx: &
     let has_format = v.is_yt;
     {
         let (_, td) = dm_tr(ui, p, cw, state.t("Folder"), DM_ROW_H_BTN, false, !has_format);
-        // `.dm-path-cell` — same shape as the URL row, copies the full path.
-        let short = dm_shorten_path(&folder);
+        // `.dm-path-cell` — use the full value column width before ellipsizing.
         let font = FontId::new(12.0, egui::FontFamily::default());
-        let label = dm_ellipsize(ui, &short, &font, (220.0_f32).min(td.width() - 42.0));
+        let label = dm_ellipsize(ui, &folder, &font, (td.width() - 44.0).max(80.0));
         ui.painter()
             .text(pos2(td.min.x, td.center().y), Align2::LEFT_CENTER, label, font, p.text_dim);
         let btn = Rect::from_min_size(pos2(td.max.x - 34.0, td.center().y - 17.0), vec2(34.0, 34.0));
@@ -6220,8 +6840,10 @@ fn dm_proxy_field(ui: &mut Ui, p: &Palette, state: &mut UiState, cctx: &Ctx) {
     if let Some((_, msg)) = &detect_msg {
         h += 8.0 + dm_text_size(ui, msg, &FontId::new(11.5, egui::FontFamily::default())).1;
     }
-    // `.pf-actions` — divider always drawn (empty content = just the rule).
-    h += 11.0 + 1.0 + 11.0 + actions_h;
+    let show_actions_bar = enabled || proxy_msg.is_some();
+    if show_actions_bar {
+        h += 11.0 + 1.0 + 11.0 + actions_h;
+    }
 
     let card = dm_body_row(ui, h);
     let (bg, border) = if enabled {
@@ -6386,14 +7008,16 @@ fn dm_proxy_field(ui: &mut Ui, p: &Palette, state: &mut UiState, cctx: &Ctx) {
         y += th;
     }
 
-    // ── `.pf-actions` — `margin-top: 11; padding-top: 11; border-top: 1` ──
-    y += 11.0;
-    ui.painter().rect_filled(
-        Rect::from_min_max(pos2(inner_l, y), pos2(inner_r, y + 1.0)),
-        CornerRadius::same(0),
-        p.border,
-    );
-    y += 1.0 + 11.0;
+    // ── `.pf-actions` — only rendered when proxy is enabled or a message exists ──
+    if show_actions_bar {
+        y += 11.0;
+        ui.painter().rect_filled(
+            Rect::from_min_max(pos2(inner_l, y), pos2(inner_r, y + 1.0)),
+            CornerRadius::same(0),
+            p.border,
+        );
+        y += 1.0 + 11.0;
+    }
     if enabled {
         // `.dm-proxy-save` — accent wash + accent border, icon 15, gap 6.
         let bw = 14.0 + 15.0 + 6.0 + dm_text_w(ui, save_label, &save_font) + 14.0 + 2.0;
@@ -6888,5 +7512,441 @@ mod tests {
         assert_eq!(translate_badge("fa", direct), direct);
         // English locale keeps the literal.
         assert_eq!(translate_badge("en", "Proxy"), "Proxy");
+    }
+}
+
+/// Right-click context menu for GitHub & YouTube cards:
+/// - Open Download Folder
+/// - Change Download Location (opens small modal)
+/// - Clear History (for that card only)
+fn card_context_menu(state: &mut UiState, ctx: &egui::Context) {
+    let (Some(kind), Some(card_id)) = (state.card_cm_kind, state.card_cm_id.clone()) else {
+        state.card_cm_open = false;
+        return;
+    };
+
+    let (title, current_dir) = match kind {
+        crate::state::CardKind::GitHub => {
+            let Some(r) = state.github_repos.iter().find(|r| r.id == card_id) else {
+                state.card_cm_open = false;
+                return;
+            };
+            let d = if r.save_dir.trim().is_empty() {
+                state.settings.download_location.clone()
+            } else {
+                r.save_dir.clone()
+            };
+            (format!("{}/{}", r.owner, r.repo), d)
+        }
+        crate::state::CardKind::YouTube => {
+            let Some(c) = state.youtube_cards.iter().find(|c| c.id == card_id) else {
+                state.card_cm_open = false;
+                return;
+            };
+            let d = if c.save_dir.trim().is_empty() {
+                state.settings.download_location.clone()
+            } else {
+                c.save_dir.clone()
+            };
+            let name = if c.title.is_empty() {
+                c.url.clone()
+            } else {
+                c.title.clone()
+            };
+            (name, d)
+        }
+    };
+
+    let p = mk::pal();
+    let screen = ctx.content_rect();
+    let menu_w = 224.0;
+    const HEADER_H: f32 = 40.0;
+    const ITEM_H: f32 = 34.0;
+    let menu_h = HEADER_H + 1.0 + ITEM_H * 2.0 + 1.0 + ITEM_H + 8.0;
+    let x = state.card_cm_pos.x.clamp(8.0, (screen.width() - menu_w - 8.0).max(8.0));
+    let y = state.card_cm_pos.y.clamp(8.0, (screen.height() - menu_h - 8.0).max(8.0));
+    let menu_rect = Rect::from_min_size(pos2(x, y), vec2(menu_w, menu_h));
+
+    let close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut act: Option<&'static str> = None;
+
+    egui::Area::new(egui::Id::unique("card-context-menu"))
+        .fixed_pos(menu_rect.min)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            let (bg, _) = ui.allocate_exact_size(menu_rect.size(), Sense::click());
+            crate::ui::shade::soft_shadow(
+                ui,
+                bg,
+                10,
+                if p.is_light { Color32::from_rgb(16, 24, 40) } else { Color32::BLACK },
+                8.0,
+                24.0,
+                if p.is_light { 36 } else { 120 },
+            );
+            ui.painter().rect_filled(bg, CornerRadius::same(10), p.bg_card);
+            ui.painter().rect_stroke(
+                bg,
+                CornerRadius::same(10),
+                Stroke::new(1.0, p.border_strong),
+                StrokeKind::Inside,
+            );
+
+            // Header with card title
+            let header_r = Rect::from_min_size(bg.min, vec2(menu_w, HEADER_H));
+            let name_font = FontId::new(12.0, tokens::typography::semibold_family());
+            let shown = dm_ellipsize(ui, &title, &name_font, menu_w - 24.0);
+            ui.painter().text(
+                pos2(header_r.min.x + 12.0, header_r.center().y),
+                Align2::LEFT_CENTER,
+                shown,
+                name_font,
+                p.text,
+            );
+
+            let mut cy = header_r.max.y;
+            ui.painter().rect_filled(
+                Rect::from_min_size(pos2(bg.min.x + 1.0, cy), vec2(menu_w - 2.0, 1.0)),
+                CornerRadius::same(0),
+                p.border,
+            );
+            cy += 5.0;
+
+            let draw_item = |y_pos: f32, id: &str, icon: &str, label: &str, danger: bool| -> bool {
+                let ir = Rect::from_min_size(pos2(bg.min.x + 5.0, y_pos), vec2(menu_w - 10.0, ITEM_H));
+                let resp = ui
+                    .interact(ir, egui::Id::unique(id), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.hovered() {
+                    let fill = if danger {
+                        mk::blend(p.bg_card, p.status_error, 0.14)
+                    } else {
+                        p.hover_veil
+                    };
+                    ui.painter().rect_filled(ir, CornerRadius::same(6), fill);
+                }
+                let fg = if danger {
+                    p.status_error
+                } else if resp.hovered() {
+                    p.accent_strong
+                } else {
+                    p.text
+                };
+                mi::paint_centered(
+                    ui.painter(),
+                    pos2(ir.min.x + 15.0, ir.center().y),
+                    icon,
+                    16.0,
+                    if danger { p.status_error } else if resp.hovered() { p.accent_strong } else { p.text_dim },
+                );
+                ui.painter().text(
+                    pos2(ir.min.x + 32.0, ir.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::new(12.5, egui::FontFamily::default()),
+                    fg,
+                );
+                resp.clicked()
+            };
+
+            if draw_item(cy, "card-cm-open", "folder_open", state.t("Open Download Folder"), false) {
+                act = Some("open");
+            }
+            cy += ITEM_H;
+            if draw_item(cy, "card-cm-loc", "drive_file_move", state.t("Change Download Location"), false) {
+                act = Some("location");
+            }
+            cy += ITEM_H;
+
+            ui.painter().rect_filled(
+                Rect::from_min_size(pos2(bg.min.x + 8.0, cy + 2.0), vec2(menu_w - 16.0, 1.0)),
+                CornerRadius::same(0),
+                p.border,
+            );
+            cy += 5.0;
+
+            if draw_item(cy, "card-cm-clear", "delete_sweep", state.t("Clear History"), true) {
+                act = Some("clear");
+            }
+        });
+
+    if let Some(a) = act {
+        state.card_cm_open = false;
+        match a {
+            "open" => {
+                let p_dir = std::path::PathBuf::from(&current_dir);
+                if p_dir.exists() {
+                    let _ = moonhunt_core::util::open_path(&p_dir);
+                } else {
+                    let _ = std::fs::create_dir_all(&p_dir);
+                    let _ = moonhunt_core::util::open_path(&p_dir);
+                }
+            }
+            "location" => {
+                state.card_loc_open = true;
+                state.card_loc_kind = Some(kind);
+                state.card_loc_id = Some(card_id);
+                state.card_loc_input = current_dir;
+            }
+            "clear" => {
+                match kind {
+                    crate::state::CardKind::GitHub => {
+                        if let Some(r) = state.github_repos.iter_mut().find(|r| r.id == card_id) {
+                            r.history.clear();
+                        }
+                        crate::github_ui::save_all(&state.github_repos);
+                    }
+                    crate::state::CardKind::YouTube => {
+                        if let Some(c) = state.youtube_cards.iter_mut().find(|c| c.id == card_id) {
+                            c.history.clear();
+                            let active = c.active_gid.clone();
+                            c.tracked_gids.retain(|g| active.as_deref() == Some(g.as_str()));
+                        }
+                        crate::youtube_ui::save_all(&state.youtube_cards);
+                    }
+                }
+                state.toast(true, "Card history cleared");
+            }
+            _ => {}
+        }
+    } else {
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer.interact_pos().is_some_and(|pt| !menu_rect.contains(pt))
+        });
+        if close || clicked_outside {
+            state.card_cm_open = false;
+        }
+    }
+}
+
+/// Small modal for changing a GitHub or YouTube card's download location.
+fn card_location_modal(state: &mut UiState, ctx: &egui::Context) {
+    let (Some(kind), Some(card_id)) = (state.card_loc_kind, state.card_loc_id.clone()) else {
+        state.card_loc_open = false;
+        return;
+    };
+    let card_name = match kind {
+        crate::state::CardKind::GitHub => state
+            .github_repos
+            .iter()
+            .find(|r| r.id == card_id)
+            .map(|r| format!("{}/{}", r.owner, r.repo))
+            .unwrap_or_default(),
+        crate::state::CardKind::YouTube => state
+            .youtube_cards
+            .iter()
+            .find(|c| c.id == card_id)
+            .map(|c| if c.title.is_empty() { c.url.clone() } else { c.title.clone() })
+            .unwrap_or_default(),
+    };
+
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.card_loc_open = false;
+        return;
+    }
+
+    let p = mk::pal();
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::unique("card-loc-backdrop"))
+        .fixed_pos(screen.min)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            let (_, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(screen, CornerRadius::same(0), Color32::from_black_alpha(140));
+            if resp.clicked() {
+                state.card_loc_open = false;
+            }
+        });
+
+    let mw = 400.0;
+    let mh = 188.0;
+    let mrect = Rect::from_center_size(screen.center(), vec2(mw, mh));
+    let mut want_save = false;
+    let mut want_close = false;
+    let mut want_browse = false;
+
+    egui::Area::new(egui::Id::unique("card-loc-modal"))
+        .fixed_pos(mrect.min)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.bg_card)
+                .stroke(Stroke::new(1.0, p.border_strong))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_width(mw - 34.0);
+                    ui.set_height(mh - 34.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+                    // Header row: title + small Close icon button
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(state.t("Download Location"))
+                                .size(15.0)
+                                .strong()
+                                .color(p.text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (cr, cresp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                            let cresp = cresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if cresp.hovered() {
+                                ui.painter().rect_filled(cr, CornerRadius::same(6), p.hover_veil);
+                            }
+                            mi::paint_centered(
+                                ui.painter(),
+                                cr.center(),
+                                "close",
+                                16.0,
+                                if cresp.hovered() { p.text } else { p.text_dim },
+                            );
+                            if cresp.clicked() {
+                                want_close = true;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    let sub = dm_ellipsize(
+                        ui,
+                        &card_name,
+                        &FontId::new(11.5, egui::FontFamily::default()),
+                        mw - 40.0,
+                    );
+                    ui.label(egui::RichText::new(sub).size(11.5).color(p.text_dim));
+                    ui.add_space(14.0);
+
+                    // Path input + Browse button row
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                        let input_w = (mw - 34.0 - 94.0).max(160.0);
+                        let hint = state.t("Download folder path").to_owned();
+                        let resp = ui.add_sized(
+                            vec2(input_w, 34.0),
+                            egui::TextEdit::singleline(&mut state.card_loc_input)
+                                .hint_text(hint)
+                                .margin(Margin::symmetric(10, 8)),
+                        );
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            want_save = true;
+                        }
+                        let (br, bresp) = ui.allocate_exact_size(vec2(86.0, 34.0), Sense::click());
+                        let bresp = bresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_filled(
+                            br,
+                            CornerRadius::same(8),
+                            if bresp.hovered() {
+                                mk::blend(p.bg_card, p.accent, 0.14)
+                            } else {
+                                p.bg_card_inset
+                            },
+                        );
+                        ui.painter().rect_stroke(
+                            br,
+                            CornerRadius::same(8),
+                            Stroke::new(1.0, if bresp.hovered() { p.accent } else { p.border }),
+                            StrokeKind::Inside,
+                        );
+                        mi::paint_centered(
+                            ui.painter(),
+                            pos2(br.min.x + 16.0, br.center().y),
+                            "folder_open",
+                            15.0,
+                            if bresp.hovered() { p.accent_strong } else { p.text_dim },
+                        );
+                        ui.painter().text(
+                            pos2(br.min.x + 28.0, br.center().y),
+                            Align2::LEFT_CENTER,
+                            state.t("Browse"),
+                            FontId::new(12.0, tokens::typography::semibold_family()),
+                            p.text,
+                        );
+                        if bresp.clicked() {
+                            want_browse = true;
+                        }
+                    });
+
+                    ui.add_space(18.0);
+                    // Footer: Close + Save
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                        let (sr, sresp) = ui.allocate_exact_size(vec2(84.0, 32.0), Sense::click());
+                        let sresp = sresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_filled(
+                            sr,
+                            CornerRadius::same(8),
+                            if sresp.hovered() { p.accent_strong } else { p.accent },
+                        );
+                        ui.painter().text(
+                            sr.center(),
+                            Align2::CENTER_CENTER,
+                            state.t("Save"),
+                            FontId::new(12.5, tokens::typography::bold_family()),
+                            Color32::from_rgb(0x0a, 0x0e, 0x1a),
+                        );
+                        if sresp.clicked() {
+                            want_save = true;
+                        }
+
+                        let (cr, cresp) = ui.allocate_exact_size(vec2(76.0, 32.0), Sense::click());
+                        let cresp = cresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_filled(
+                            cr,
+                            CornerRadius::same(8),
+                            if cresp.hovered() { p.hover_veil } else { p.bg_card_inset },
+                        );
+                        ui.painter().rect_stroke(
+                            cr,
+                            CornerRadius::same(8),
+                            Stroke::new(1.0, p.border),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            cr.center(),
+                            Align2::CENTER_CENTER,
+                            state.t("Close"),
+                            FontId::new(12.5, tokens::typography::semibold_family()),
+                            p.text,
+                        );
+                        if cresp.clicked() {
+                            want_close = true;
+                        }
+                    });
+                });
+        });
+
+    if want_browse {
+        let mut dlg = rfd::FileDialog::new();
+        let cur = state.card_loc_input.trim();
+        if !cur.is_empty() && std::path::Path::new(cur).is_dir() {
+            dlg = dlg.set_directory(cur);
+        }
+        if let Some(dir) = dlg.pick_folder() {
+            state.card_loc_input = dir.to_string_lossy().to_string();
+        }
+    }
+    if want_save {
+        let new_dir = state.card_loc_input.trim().to_owned();
+        if !new_dir.is_empty() {
+            match kind {
+                crate::state::CardKind::GitHub => {
+                    if let Some(r) = state.github_repos.iter_mut().find(|r| r.id == card_id) {
+                        r.save_dir = new_dir;
+                    }
+                    crate::github_ui::save_all(&state.github_repos);
+                }
+                crate::state::CardKind::YouTube => {
+                    if let Some(c) = state.youtube_cards.iter_mut().find(|c| c.id == card_id) {
+                        c.save_dir = new_dir;
+                    }
+                    crate::youtube_ui::save_all(&state.youtube_cards);
+                }
+            }
+            state.toast(true, "Download location updated");
+        }
+        state.card_loc_open = false;
+    } else if want_close {
+        state.card_loc_open = false;
     }
 }

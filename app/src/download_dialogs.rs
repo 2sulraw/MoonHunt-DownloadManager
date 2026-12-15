@@ -898,8 +898,6 @@ fn hash_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     let value_font = FontId::new(11.0, egui::FontFamily::Monospace);
     let result_h: f32 = if computed.is_empty() {
         0.0
-    } else if expected.trim().is_empty() {
-        10.0 + 20.0_f32.max(15.6) + 10.0
     } else {
         let vh = ctx.fonts_mut(|f| {
             f.layout(
@@ -1127,9 +1125,9 @@ fn hash_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                                 mk::blend(p.bg_card, Color32::WHITE, 0.02),
                                 p.border,
                                 "info",
-                                p.text_muted,
-                                state.t("Computing..."),
-                                p.text_muted,
+                                p.accent_strong,
+                                state.t("Computed Hash"),
+                                p.text,
                             ),
                         };
                         ui.painter()
@@ -1156,15 +1154,13 @@ fn hash_modal(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
                             FontId::new(13.0, tokens::typography::semibold_family()),
                             title_col,
                         );
-                        if match_result.is_some() {
-                            let galley = ui.painter().layout(
-                                computed.clone(),
-                                value_font.clone(),
-                                p.text_dim,
-                                content_w - 24.0 - 20.0 - 10.0,
-                            );
-                            ui.painter().galley(pos2(tx, ty + 15.6 + 2.0), galley, p.text_dim);
-                        }
+                        let galley = ui.painter().layout(
+                            computed.clone(),
+                            value_font.clone(),
+                            p.text_dim,
+                            content_w - 24.0 - 20.0 - 10.0,
+                        );
+                        ui.painter().galley(pos2(tx, ty + 15.6 + 2.0), galley, p.text_dim);
                         ui.advance_cursor_after_rect(br);
                         ui.add_space(16.0);
                     }
@@ -1302,10 +1298,15 @@ struct CmItem {
     shortcut: bool,
 }
 
-fn cm_items(status: Status, show_group: bool) -> Vec<CmItem> {
+fn cm_items(status: Status, is_torrent: bool, show_group: bool) -> Vec<CmItem> {
     let mut items = Vec::new();
     match status {
         Status::Active | Status::Waiting => {
+            items.push(CmItem { action: "pause", label: "Pause", icon: "pause", shortcut: false });
+            items.push(CmItem { action: "cancel", label: "Cancel", icon: "cancel", shortcut: false });
+        }
+        Status::Seeding => {
+            items.push(CmItem { action: "stop_seeding", label: "Stop Seeding", icon: "stop_circle", shortcut: false });
             items.push(CmItem { action: "pause", label: "Pause", icon: "pause", shortcut: false });
             items.push(CmItem { action: "cancel", label: "Cancel", icon: "cancel", shortcut: false });
         }
@@ -1317,6 +1318,9 @@ fn cm_items(status: Status, show_group: bool) -> Vec<CmItem> {
             items.push(CmItem { action: "retry", label: "Retry", icon: "refresh", shortcut: false });
         }
         Status::Complete => {
+            if is_torrent {
+                items.push(CmItem { action: "seed", label: "Start Seeding", icon: "cloud_upload", shortcut: false });
+            }
             items.push(CmItem { action: "redownload", label: "Redownload", icon: "download", shortcut: false });
             items.push(CmItem { action: "verifyHash", label: "Verify Hash", icon: "verified_user", shortcut: false });
         }
@@ -1344,7 +1348,7 @@ fn context_menu(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
     let p = mk::pal();
     let screen = ctx.content_rect();
     let show_group = vm.status != Status::Complete && !state.groups.is_empty();
-    let items = cm_items(vm.status, show_group);
+    let items = cm_items(vm.status, vm.is_torrent, show_group);
     let danger = matches!(
         vm.status,
         Status::Complete | Status::Error | Status::Paused | Status::Removed
@@ -1773,6 +1777,8 @@ fn pad_start(i: i64, pad: usize) -> String {
     s
 }
 
+const MAX_BATCH_EXPAND: usize = 10_000;
+
 fn expand_range(spec: &str) -> Vec<String> {
     let parts: Vec<&str> = spec.split('-').collect();
     if parts.len() != 2 {
@@ -1784,7 +1790,7 @@ fn expand_range(spec: &str) -> Vec<String> {
     let pad = parts[0].chars().count();
     let mut out = Vec::new();
     let mut i = start;
-    while i <= end {
+    while i <= end && out.len() < MAX_BATCH_EXPAND {
         out.push(pad_start(i, pad));
         i += 1;
     }
@@ -1796,9 +1802,16 @@ fn cartesian(segments: &[Vec<String>]) -> Vec<String> {
         return vec![String::new()];
     };
     let rest_product = cartesian(rest);
-    let mut out = Vec::with_capacity(first.len() * rest_product.len());
-    for f in first {
+    let cap = first
+        .len()
+        .saturating_mul(rest_product.len())
+        .min(MAX_BATCH_EXPAND);
+    let mut out = Vec::with_capacity(cap);
+    'outer: for f in first {
         for r in &rest_product {
+            if out.len() >= MAX_BATCH_EXPAND {
+                break 'outer;
+            }
             out.push(format!("{f}{r}"));
         }
     }

@@ -76,10 +76,19 @@ pub struct App {
     applied_theme: ui::tokens::Mode,
     /// Accent preset (`settings.theme`) currently applied.
     applied_accent: String,
+    /// Whether Performance Mode's `animation_time = 0.0` is currently applied.
+    applied_perf_mode: bool,
     /// Parity harness override (`MOONHUNT_THEME`), applied but never persisted.
     theme_force: Option<ui::tokens::Mode>,
     /// Captured on the first frame so async results can wake the loop.
     egui_ctx: egui::Context,
+    /// Last rendered screen & settings tab for off-screen cache eviction.
+    last_screen: Screen,
+    last_settings_cat: SettingsCat,
+    last_dm_open: bool,
+    /// Deferred / periodic OS working-set trim timestamps.
+    next_trim: Option<std::time::Instant>,
+    last_trim: std::time::Instant,
 }
 
 /// Windows keeps a minimized window's pages resident even though egui paints
@@ -120,12 +129,18 @@ impl App {
             error: None,
             applied_theme: ui::tokens::Mode::Dark,
             applied_accent: "coral".to_string(),
+            applied_perf_mode: false,
             // Parity harness: `MOONHUNT_THEME=light|linear-dark|dark` pins the
             // rendered mode without touching the persisted settings.
             theme_force: std::env::var("MOONHUNT_THEME")
                 .ok()
                 .map(|v| ui::tokens::Mode::parse(&v)),
             egui_ctx: egui::Context::default(),
+            last_screen: Screen::Home,
+            last_settings_cat: SettingsCat::General,
+            last_dm_open: false,
+            next_trim: Some(std::time::Instant::now() + std::time::Duration::from_millis(3000)),
+            last_trim: std::time::Instant::now(),
         };
         // Parity harness: force the initial screen / settings section from the
         // environment so screenshot captures of both apps can be reproduced
@@ -299,11 +314,15 @@ impl App {
                     size_text: String::new(),
                     added_at: 0,
                     speed: 4_200_000,
+                    upload_speed: 0,
+                    uploaded: 0,
                     connections: Some(8),
+                    leechers: None,
                     remaining_seconds: Some(42),
                     error_message: String::new(),
                     error_code: String::new(),
                     is_yt: false,
+                    is_torrent: false,
                     progress: (done as f64 / total.max(1) as f64 * 100.0) as f32,
                     file_state: String::new(),
                 }
@@ -368,6 +387,9 @@ impl App {
                 }
             }
         }
+        s.last_screen = s.ui.screen;
+        s.last_settings_cat = s.ui.settings_cat;
+        s.last_dm_open = s.ui.dm_open;
         s
     }
 
@@ -575,6 +597,10 @@ impl eframe::App for App {
         }
     }
 
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        autoscroll_raw_input(ctx, raw_input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // 0.35: App::ui receives the root Ui; panels show inside it. The
         // backend/bridge still wants a Context, so clone it once per frame.
@@ -586,6 +612,7 @@ impl eframe::App for App {
             self.egui_ctx = ctx.clone();
         }
         self.ensure_backend(ctx);
+        self.maintain_resources(ctx);
         self.sync_theme(ctx);
         // The OS can maximize/restore on its own (Win+Up, snap, taskbar), and
         // a maximized start can leave our flag stale. Mirror the real state so
@@ -596,6 +623,7 @@ impl eframe::App for App {
         self.drain_events();
         self.ui.prune_toasts();
         self.ui.prune_clip_toasts();
+        autoscroll_cursor(ctx);
 
         // OS close request (Alt+F4 / taskbar close): the reference intercepts
         // it and shows `CloseDialog` instead of quitting.
@@ -630,6 +658,7 @@ impl eframe::App for App {
         // `screens::settings` / `screens::addon`), so the panel must expose
         // the bare area for those screens.
         let settings_screen = matches!(self.ui.screen, Screen::Settings | Screen::Addon);
+        let edge_scroll_screen = matches!(self.ui.screen, Screen::Downloads | Screen::Home);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -639,6 +668,16 @@ impl eframe::App for App {
                             left: 0,
                             right: 20,
                             top: 0,
+                            bottom: 0,
+                        }
+                    } else if edge_scroll_screen {
+                        // Downloads & Home scroll edge-to-edge vertically so cards
+                        // clip cleanly at the bottom edge of the window with
+                        // no floating dark strip below the ScrollArea.
+                        egui::Margin {
+                            left: 20,
+                            right: 20,
+                            top: 18,
                             bottom: 0,
                         }
                     } else {
@@ -661,6 +700,7 @@ impl eframe::App for App {
         draw_toasts(ctx, &self.ui.toasts, &self.ui.settings.language);
         modals::show(&mut self.ui, ctx, &cctx);
         self.speed_popover(ctx);
+        autoscroll_draw(ctx);
 
         // Keep repainting while downloads pump so bars/speeds update; toasts
         // drain a progress bar over 3s, so they need ~30fps frames too.
@@ -668,7 +708,7 @@ impl eframe::App for App {
             .ui
             .downloads
             .iter()
-            .any(|d| d.status == state::Status::Active);
+            .any(|d| matches!(d.status, state::Status::Active | state::Status::Seeding));
         ctx.request_repaint_after(std::time::Duration::from_millis(
             if !self.ui.toasts.is_empty() {
                 33
@@ -679,9 +719,10 @@ impl eframe::App for App {
             },
         ));
         // `egui_taffy` measures each node from the previous frame and asks for a
-        // re-pass; the details-modal chain (root → body → panel leaf) needs a
-        // couple of passes to settle (egui_taffy README `max_passes = 2`+).
-        ctx.options_mut(|o| o.max_passes = 4.try_into().unwrap());
+        // re-pass; only the details modal uses it, so cap normal screens at 2
+        // passes to avoid redundant full-frame layout cascades.
+        let passes: usize = if self.ui.dm_open { 4 } else { 2 };
+        ctx.options_mut(|o| o.max_passes = passes.try_into().unwrap());
         perf_probe_end(ctx, perf_t0);
     }
 }
@@ -878,7 +919,7 @@ impl App {
     /// The ~25 MB of system CJK fonts are only worth holding while Japanese or
     /// Chinese text is on screen: a ja/zh locale (whole UI), the Settings
     /// language cards, or an open GitHub repo modal whose README contains CJK.
-    fn sync_fonts(&self, ctx: &egui::Context) {
+    fn sync_fonts(&mut self, ctx: &egui::Context) {
         let modal_open = self.ui.gh_modal_repo_id.is_some();
         let modal_readme = self.ui.gh_modal_repo_id.as_ref().and_then(|id| {
             self.ui
@@ -898,10 +939,12 @@ impl App {
             r.chars().any(|c| ('\u{3040}'..='\u{30FF}').contains(&c))
         });
         let need_cjk = matches!(self.ui.settings.language.as_str(), "ja" | "zh")
-            || self.ui.screen == Screen::Settings
+            || (self.ui.screen == Screen::Settings
+                && self.ui.settings_cat == SettingsCat::General)
             || modal_needs_cjk;
         let need_ja = self.ui.settings.language == "ja"
-            || self.ui.screen == Screen::Settings
+            || (self.ui.screen == Screen::Settings
+                && self.ui.settings_cat == SettingsCat::General)
             || modal_needs_kana;
         if need_cjk || modal_open {
             ui::theme::install_extra_fonts(ctx, need_cjk, need_ja, modal_open);
@@ -909,6 +952,58 @@ impl App {
             // Font atlas + mapped font pages just got dropped; hand the
             // freed pages back to the OS instead of keeping them resident.
             trim_working_set();
+            self.last_trim = std::time::Instant::now();
+        }
+    }
+
+    fn schedule_trim(&mut self, delay_ms: u64) {
+        let target = std::time::Instant::now() + std::time::Duration::from_millis(delay_ms);
+        self.next_trim = Some(match self.next_trim {
+            Some(existing) if existing < target => existing,
+            _ => target,
+        });
+    }
+
+    /// Evicts off-screen texture/system caches on page transitions and trims
+    /// cold-start / idle working-set pages so resident RAM stays low.
+    fn maintain_resources(&mut self, ctx: &egui::Context) {
+        if self.ui.screen != self.last_screen {
+            match self.last_screen {
+                Screen::Downloads => ui::preview::release_textures(ctx),
+                Screen::Settings => {
+                    ui::flags::release_textures(ctx);
+                    moonhunt_core::fs_ops::release_perf_system();
+                }
+                _ => {}
+            }
+            self.last_screen = self.ui.screen;
+            self.schedule_trim(1200);
+            ctx.request_repaint();
+        } else if self.ui.screen == Screen::Settings
+            && self.ui.settings_cat != self.last_settings_cat
+        {
+            match self.last_settings_cat {
+                SettingsCat::General => ui::flags::release_textures(ctx),
+                SettingsCat::Performance => moonhunt_core::fs_ops::release_perf_system(),
+                _ => {}
+            }
+            self.last_settings_cat = self.ui.settings_cat;
+            self.schedule_trim(1200);
+            ctx.request_repaint();
+        }
+
+        if self.last_dm_open && !self.ui.dm_open {
+            self.schedule_trim(1000);
+        }
+        self.last_dm_open = self.ui.dm_open;
+
+        let now = std::time::Instant::now();
+        if self.next_trim.is_some_and(|t| now >= t)
+            || now.duration_since(self.last_trim) >= std::time::Duration::from_secs(30)
+        {
+            self.next_trim = None;
+            trim_working_set();
+            self.last_trim = now;
         }
     }
 
@@ -926,6 +1021,17 @@ impl App {
             ui::theme::apply(ctx, want);
             self.applied_theme = want;
             self.applied_accent = accent;
+            if self.ui.settings.performance_mode {
+                ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            }
+        }
+        if self.ui.settings.performance_mode != self.applied_perf_mode {
+            let anim = if self.ui.settings.performance_mode { 0.0 } else { 0.083 };
+            ctx.all_styles_mut(|s| s.animation_time = anim);
+            if self.ui.settings.performance_mode {
+                trim_working_set();
+            }
+            self.applied_perf_mode = self.ui.settings.performance_mode;
         }
     }
 
@@ -1235,6 +1341,198 @@ fn unit_button(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
 /// bottom bar (container bottom 142px + 16px padding + 8px tail margin), with
 /// a 4px progress bar pinned to the card's bottom-left that drains from 100%
 /// to 0% linearly over the toast's 3s lifetime.
+#[derive(Clone, Copy, Default)]
+struct AutoscrollState {
+    active: bool,
+    origin: egui::Pos2,
+    pointer: egui::Pos2,
+    mid_down: bool,
+    dragged: bool,
+    last_tick: Option<f64>,
+}
+
+fn autoscroll_id() -> egui::Id {
+    egui::Id::unique("mh_autoscroll")
+}
+
+/// Browser-style middle-click (mouse button 3) autoscroll handled in
+/// `raw_input_hook` before egui processes pointer events, so opening/closing
+/// clicks never trigger underlying cards or buttons.
+fn autoscroll_raw_input(ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    let mut st = ctx.data(|d| d.get_temp::<AutoscrollState>(autoscroll_id())).unwrap_or_default();
+    let now = raw_input.time.unwrap_or(0.0);
+
+    let mut mid_pressed = false;
+    let mut mid_released = false;
+    let mut other_pressed = false;
+    let mut esc_pressed = false;
+    let mut latest_pos = None;
+
+    for ev in &raw_input.events {
+        match ev {
+            egui::Event::PointerMoved(p) => latest_pos = Some(*p),
+            egui::Event::PointerButton { pos, button, pressed, .. } => {
+                latest_pos = Some(*pos);
+                match (button, *pressed) {
+                    (egui::PointerButton::Middle, true) => mid_pressed = true,
+                    (egui::PointerButton::Middle, false) => mid_released = true,
+                    (egui::PointerButton::Primary | egui::PointerButton::Secondary, true) => {
+                        other_pressed = true;
+                    }
+                    _ => {}
+                }
+            }
+            egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } => {
+                esc_pressed = true;
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(p) = latest_pos {
+        st.pointer = p;
+    } else if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
+        st.pointer = p;
+    }
+
+    if !st.active {
+        if mid_pressed && !ctx.egui_wants_keyboard_input() {
+            let p = st.pointer;
+            st = AutoscrollState {
+                active: true,
+                origin: p,
+                pointer: p,
+                mid_down: !mid_released,
+                dragged: false,
+                last_tick: Some(now),
+            };
+            raw_input.events.retain(|ev| {
+                !matches!(ev, egui::Event::PointerButton { button: egui::PointerButton::Middle, .. })
+            });
+        }
+    } else if esc_pressed || other_pressed || mid_pressed || (st.dragged && mid_released) {
+        st = AutoscrollState::default();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("mh_autoscroll_owned"), false));
+        raw_input.events.retain(|ev| {
+            !matches!(
+                ev,
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary
+                        | egui::PointerButton::Secondary
+                        | egui::PointerButton::Middle,
+                    ..
+                }
+            )
+        });
+    } else {
+        if mid_released {
+            st.mid_down = false;
+        }
+        let delta = st.pointer - st.origin;
+        if st.mid_down && delta.length() > 12.0 {
+            st.dragged = true;
+        }
+        raw_input.events.retain(|ev| {
+            !matches!(ev, egui::Event::PointerButton { button: egui::PointerButton::Middle, .. })
+        });
+    }
+
+    ctx.data_mut(|d| d.insert_temp(autoscroll_id(), st));
+}
+
+fn autoscroll_cursor(ctx: &egui::Context) {
+    let mut st = ctx.data(|d| d.get_temp::<AutoscrollState>(autoscroll_id())).unwrap_or_default();
+    if !st.active {
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    let dt = st
+        .last_tick
+        .map(|t| (now - t) as f32)
+        .unwrap_or(1.0 / 60.0)
+        .clamp(0.001, 0.05);
+    st.last_tick = Some(now);
+    ctx.data_mut(|d| d.insert_temp(autoscroll_id(), st));
+
+    let delta = st.pointer - st.origin;
+    let calc = |d: f32| -> f32 {
+        let ad = d.abs();
+        if ad <= 10.0 {
+            0.0
+        } else {
+            let ex = ad - 10.0;
+            -((ex * 14.0 + ex * ex * 0.16) * dt) * d.signum()
+        }
+    };
+    let sx = calc(delta.x);
+    let sy = calc(delta.y);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("mh_autoscroll_sy"), sy));
+    let owned = ctx
+        .data(|d| d.get_temp::<bool>(egui::Id::unique("mh_autoscroll_owned")))
+        .unwrap_or(false);
+    if !owned && (sx != 0.0 || sy != 0.0) {
+        ctx.input_mut(|i| i.smooth_scroll_delta += egui::vec2(sx, sy));
+    }
+
+    let icon = if delta.length() <= 10.0 {
+        egui::CursorIcon::AllScroll
+    } else if delta.y.abs() >= delta.x.abs() {
+        if delta.y < 0.0 {
+            egui::CursorIcon::ResizeNorth
+        } else {
+            egui::CursorIcon::ResizeSouth
+        }
+    } else if delta.x < 0.0 {
+        egui::CursorIcon::ResizeWest
+    } else {
+        egui::CursorIcon::ResizeEast
+    };
+    ctx.set_cursor_icon(icon);
+    ctx.request_repaint();
+}
+
+/// If middle-click autoscroll was initiated inside `rect`, claim it for that
+/// nested `ScrollArea` so the outer page stays still and return the Y offset delta.
+pub(crate) fn autoscroll_claim_if_inside(ctx: &egui::Context, rect: egui::Rect) -> Option<f32> {
+    let st = ctx.data(|d| d.get_temp::<AutoscrollState>(autoscroll_id())).unwrap_or_default();
+    if !st.active || !rect.contains(st.origin) {
+        return None;
+    }
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("mh_autoscroll_owned"), true));
+    ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+    let sy = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::unique("mh_autoscroll_sy")))
+        .unwrap_or(0.0);
+    Some(-sy)
+}
+
+fn autoscroll_draw(ctx: &egui::Context) {
+    let st = ctx.data(|d| d.get_temp::<AutoscrollState>(autoscroll_id())).unwrap_or_default();
+    if !st.active {
+        return;
+    }
+    let p = ui::widgets::pal();
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("mh_autoscroll_paint"),
+    ));
+    let c = st.origin;
+    painter.circle_filled(c, 13.0, p.bg_card.gamma_multiply(0.92));
+    painter.circle_stroke(c, 13.0, egui::Stroke::new(1.5, p.accent_strong));
+    painter.circle_filled(c, 2.5, p.accent_strong);
+    // N / S directional triangles inside the autoscroll ring.
+    painter.add(egui::Shape::convex_polygon(
+        vec![pos2(c.x, c.y - 9.0), pos2(c.x - 3.5, c.y - 5.0), pos2(c.x + 3.5, c.y - 5.0)],
+        p.text_muted,
+        egui::Stroke::NONE,
+    ));
+    painter.add(egui::Shape::convex_polygon(
+        vec![pos2(c.x, c.y + 9.0), pos2(c.x - 3.5, c.y + 5.0), pos2(c.x + 3.5, c.y + 5.0)],
+        p.text_muted,
+        egui::Stroke::NONE,
+    ));
+}
+
 fn draw_toasts(ctx: &egui::Context, toasts: &[state::Toast], lang: &str) {
     if toasts.is_empty() {
         return;

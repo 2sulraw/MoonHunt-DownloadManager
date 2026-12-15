@@ -410,6 +410,21 @@ pub fn init_db(app: &crate::ctx::AppHandle) -> Result<(), String> {
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN error_message TEXT", []);
     }
 
+    // Clean up duplicate auto-retry rows (`reqwest-%`) created before
+    // `reqwest_download` reused the failed aria2 gid: keep only the newest
+    // row per `(url, filename)`.
+    let _ = conn.execute(
+        "DELETE FROM downloads
+         WHERE gid LIKE 'reqwest-%'
+           AND rowid NOT IN (
+               SELECT MAX(rowid)
+               FROM downloads
+               WHERE gid LIKE 'reqwest-%'
+               GROUP BY url, filename
+           )",
+        [],
+    );
+
     DB.set(Mutex::new(conn)).map_err(|_| "Database already initialized".to_string())?;
     Ok(())
 }
@@ -645,6 +660,16 @@ pub fn set_download_error_message(gid: &str, message: &str) -> Result<(), String
         rusqlite::params![capped, gid],
     )
     .map_err(|e| format!("Failed to store error message: {}", e))?;
+    Ok(())
+}
+
+pub fn update_download_url(gid: &str, url: &str) -> Result<(), String> {
+    let conn = db()?;
+    conn.execute(
+        "UPDATE downloads SET url = ?1 WHERE gid = ?2",
+        rusqlite::params![url, gid],
+    )
+    .map_err(|e| format!("Failed to update download URL: {}", e))?;
     Ok(())
 }
 

@@ -19,6 +19,15 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/moonhunt.ico");
 
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    // Bundle aria2-moonhunt.exe next to moonhunt.exe in both debug and release builds.
+    let sidecar_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/core/binaries/aria2-moonhunt.exe");
+    println!("cargo:rerun-if-changed={}", sidecar_src.display());
+    if sidecar_src.is_file() {
+        if let Some(target_dir) = out.ancestors().nth(3) {
+            let sidecar_dst = target_dir.join("aria2-moonhunt.exe");
+            let _ = std::fs::copy(&sidecar_src, &sidecar_dst);
+        }
+    }
     let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/moonhunt.ico");
     let rc = out.join("moonhunt.rc");
     std::fs::write(&rc, format!("1 ICON \"{}\"\n", ico.display())).expect("write .rc");

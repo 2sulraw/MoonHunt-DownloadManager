@@ -33,6 +33,24 @@ fn cache() -> &'static Mutex<HashMap<String, Entry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Evicts uploaded preview textures and decoded thumbnails when leaving the
+/// Downloads screen so off-screen image buffers do not stay resident.
+pub fn release_textures(ctx: &egui::Context) {
+    let keys: Vec<String> = {
+        let mut map = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<String> = map.keys().cloned().collect();
+        map.retain(|_, v| matches!(v, Entry::Loading));
+        keys
+    };
+    if !keys.is_empty() {
+        ctx.data_mut(|d| {
+            for key in keys {
+                d.remove::<(bool, TextureHandle)>(egui::Id::unique(("dl-preview-tex", &key)));
+            }
+        });
+    }
+}
+
 fn file_ext(path: &str, filename: &str) -> String {
     let source = if !filename.is_empty() { filename } else { path };
     Path::new(source)

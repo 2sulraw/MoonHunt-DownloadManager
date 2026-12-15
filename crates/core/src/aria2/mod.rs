@@ -184,36 +184,40 @@ pub async fn shutdown_aria2() -> Result<String, String> {
     }
 }
 
-/// Compare the bundled aria2c version against the latest aria2 GitHub release.
+/// Read the `--version` string directly from the bundled `aria2-moonhunt` binary.
+pub fn get_aria2_cli_version() -> Option<String> {
+    let bin = process::resolve_aria2c_bin().ok()?;
+    let out = crate::util::cmd_no_window(&bin.to_string_lossy())
+        .arg("--version")
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().last())
+        .map(|s| s.trim().trim_start_matches('v').to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Compare the bundled aria2-moonhunt version against the latest GitHub release.
 /// Check-only: engine updates ship with MoonHunt app releases.
 pub async fn check_aria2_update() -> Result<Value, String> {
-    // Local version: live RPC first, `aria2c --version` fallback (works while down).
-    let mut current = String::new();
-    if let Ok(client) = Aria2Client::new() {
-        if let Ok(v) = client.get_version().await {
-            current = v
-                .get("version")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-        }
-    }
+    // Prefer `--version` from aria2-moonhunt (e.g. "1.0.1"), fall back to RPC.
+    let mut current = get_aria2_cli_version().unwrap_or_default();
     if current.is_empty() {
-        if let Ok(bin) = process::resolve_aria2c_bin() {
-            if let Ok(out) = std::process::Command::new(&bin).arg("--version").output() {
-                // First line looks like "aria2 version 1.37.0".
-                if let Some(ver) = String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .next()
-                    .and_then(|l| l.split_whitespace().last())
-                {
-                    current = ver.trim().to_string();
-                }
+        if let Ok(client) = Aria2Client::new() {
+            if let Ok(v) = client.get_version().await {
+                current = v
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim_start_matches('v')
+                    .to_string();
             }
         }
     }
     if current.is_empty() {
-        return Err("Could not determine local aria2 version".to_string());
+        return Err("Could not determine local aria2-moonhunt version".to_string());
     }
 
     let http = reqwest::Client::builder()
@@ -222,7 +226,7 @@ pub async fn check_aria2_update() -> Result<Value, String> {
         .build()
         .map_err(|e| format!("Failed to build client: {}", e))?;
     let body: Value = http
-        .get("https://api.github.com/repos/aria2/aria2/releases/latest")
+        .get("https://api.github.com/repos/2sulraw/aria2-moonhunt/releases/latest")
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -230,7 +234,6 @@ pub async fn check_aria2_update() -> Result<Value, String> {
         .json()
         .await
         .map_err(|e| format!("Update check failed: {}", e))?;
-    // aria2 tags look like "release-1.37.0".
     let tag = body
         .get("tag_name")
         .and_then(|t| t.as_str())
@@ -239,7 +242,7 @@ pub async fn check_aria2_update() -> Result<Value, String> {
     let url = body
         .get("html_url")
         .and_then(|u| u.as_str())
-        .unwrap_or("https://github.com/aria2/aria2/releases")
+        .unwrap_or("https://github.com/2sulraw/aria2-moonhunt/releases")
         .to_string();
     let normalized = tag.trim_start_matches('v').trim_start_matches("release-");
     let update_available = match (
@@ -252,6 +255,7 @@ pub async fn check_aria2_update() -> Result<Value, String> {
     Ok(json!({
         "current": current,
         "latest": tag,
+        "latestVersion": tag,
         "updateAvailable": update_available,
         "url": url,
     }))
@@ -266,15 +270,13 @@ pub async fn set_proxy(settings: ProxySettings, app: crate::ctx::AppHandle) -> R
         *guard = settings.clone();
     }
 
-    let proxy_url = if settings.proxy_type != "none" && !settings.proxy_host.is_empty() {
-        let scheme = if settings.proxy_type == "socks5" {
-            "socks5"
-        } else {
-            "http"
-        };
+    // aria2-moonhunt natively supports both http:// and socks5:// in --all-proxy.
+    let proxy_url = if (settings.proxy_type == "http" || settings.proxy_type == "socks5")
+        && !settings.proxy_host.is_empty()
+    {
         format!(
             "{}://{}:{}",
-            scheme, settings.proxy_host, settings.proxy_port
+            settings.proxy_type, settings.proxy_host, settings.proxy_port
         )
     } else {
         String::new()
@@ -283,12 +285,11 @@ pub async fn set_proxy(settings: ProxySettings, app: crate::ctx::AppHandle) -> R
     let mut proxy_options = Map::new();
     proxy_options.insert("all-proxy".to_string(), json!(proxy_url));
     if !proxy_url.is_empty() {
-        if !settings.proxy_user.is_empty() {
-            proxy_options.insert("all-proxy-user".to_string(), json!(settings.proxy_user));
-        }
-        if !settings.proxy_pass.is_empty() {
-            proxy_options.insert("all-proxy-passwd".to_string(), json!(settings.proxy_pass));
-        }
+        proxy_options.insert("all-proxy-user".to_string(), json!(settings.proxy_user));
+        proxy_options.insert("all-proxy-passwd".to_string(), json!(settings.proxy_pass));
+    } else {
+        proxy_options.insert("all-proxy-user".to_string(), json!(""));
+        proxy_options.insert("all-proxy-passwd".to_string(), json!(""));
     }
 
     let speed_limit = global_speed_limit_value(&settings);
@@ -302,6 +303,7 @@ pub async fn set_proxy(settings: ProxySettings, app: crate::ctx::AppHandle) -> R
 
     // Apply the speed limit first so new downloads pick it up immediately.
     let mut speed_options = Map::new();
+    speed_options.insert("max-overall-download-limit".to_string(), json!(speed_limit.clone()));
     speed_options.insert("max-download-limit".to_string(), json!(speed_limit.clone()));
     if let Err(e) = client.change_global_option(speed_options).await {
         return Err(format!("Failed to apply global speed limit to aria2: {}", e));
@@ -341,6 +343,7 @@ pub async fn apply_global_speed_limit(settings: ProxySettings) -> Result<String,
     let client = Aria2Client::new()?;
 
     let mut global_options = Map::new();
+    global_options.insert("max-overall-download-limit".to_string(), json!(speed_limit.clone()));
     global_options.insert("max-download-limit".to_string(), json!(speed_limit.clone()));
     client
         .change_global_option(global_options)
@@ -444,7 +447,12 @@ pub async fn set_download_proxy(
 // â”€â”€ Query / control â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 pub async fn get_aria2_version() -> Result<Value, String> {
-    Aria2Client::new()?.get_version().await
+    let mut info = Aria2Client::new()?.get_version().await?;
+    if let Some(cli_ver) = get_aria2_cli_version() {
+        info["version"] = json!(cli_ver);
+    }
+    info["engine"] = json!("aria2-moonhunt");
+    Ok(info)
 }
 
 /// Absolute path of the resolved aria2c binary (bundled sidecar or system fallback).
@@ -522,14 +530,81 @@ pub async fn get_download_details(gid: String) -> Result<Value, String> {
     }).map_err(|e| format!("Download not found: {}", e))
 }
 
-pub async fn pause_download(gid: String) -> Result<String, String> {
+pub async fn pause_download(app: crate::ctx::AppHandle, gid: String) -> Result<String, String> {
     println!("[>] Pause request: {}", gid);
+    let is_reqwest = app
+        .state()
+        .active_reqwest_downloads
+        .lock()
+        .map(|s| s.contains(&gid))
+        .unwrap_or(false);
+    if is_reqwest {
+        if let Ok(mut paused) = app.state().paused_reqwest_downloads.lock() {
+            paused.insert(gid.clone());
+        }
+        let _ = app.emit(
+            "download-live-log",
+            &serde_json::json!({ "gid": gid, "text": "Pausing HTTP transfer..." }),
+        );
+        return Ok(gid);
+    }
     let result = Aria2Client::new()?.pause(&gid).await?;
-    println!("[âœ“] Paused successfully: {}", result);
+    println!("[✓] Paused successfully: {}", result);
     Ok(result)
 }
 
-pub async fn resume_download(gid: String) -> Result<String, String> {
+pub async fn resume_download(app: crate::ctx::AppHandle, gid: String) -> Result<String, String> {
+    if let Ok(Some(row)) = crate::db::get_download_by_gid(app.clone(), gid.clone()) {
+        let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
+        let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if source == "reqwest" && status == "paused" {
+            let already_active = app
+                .state()
+                .active_reqwest_downloads
+                .lock()
+                .map(|s| s.contains(&gid))
+                .unwrap_or(false);
+            if !already_active {
+                if let Ok(mut paused) = app.state().paused_reqwest_downloads.lock() {
+                    paused.remove(&gid);
+                }
+                if let Ok(mut cancelled) = app.state().cancelled_reqwest_downloads.lock() {
+                    cancelled.remove(&gid);
+                }
+                let url = row.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let filename = row.get("filename").and_then(|v| v.as_str()).unwrap_or("download").to_string();
+                let dir = row
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .and_then(|p| std::path::Path::new(p).parent())
+                    .map(|p| p.to_string_lossy().to_string());
+                if !url.is_empty() {
+                    let app_clone = app.clone();
+                    let gid_clone = gid.clone();
+                    let headers = lookup_download_headers(&url);
+                    std::thread::spawn(move || {
+                        let rt = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .expect("Failed to create tokio runtime for reqwest resume");
+                        rt.block_on(async {
+                            let _ = reqwest_download(
+                                app_clone,
+                                Some(gid_clone),
+                                url,
+                                filename,
+                                dir,
+                                headers,
+                                true,
+                            )
+                            .await;
+                        });
+                    });
+                }
+            }
+            return Ok(gid);
+        }
+    }
     Aria2Client::new()?.unpause(&gid).await
 }
 
@@ -644,6 +719,191 @@ pub fn build_header_list(headers: &std::collections::HashMap<String, String>) ->
     list
 }
 
+fn url_path_ends_with_torrent(url: &str) -> bool {
+    let base = url.split(['?', '#']).next().unwrap_or(url).trim();
+    base.to_lowercase().ends_with(".torrent")
+}
+
+pub fn is_torrent_url_or_name(url: &str, filename: Option<&str>) -> bool {
+    url_path_ends_with_torrent(url)
+        || filename
+            .map(|f| f.trim().to_lowercase().ends_with(".torrent"))
+            .unwrap_or(false)
+}
+
+fn should_probe_for_torrent(url: &str, filename: Option<&str>) -> bool {
+    is_torrent_url_or_name(url, filename) || url.to_lowercase().contains("torrent")
+}
+
+fn extract_cd_torrent_filename(cd: &str) -> Option<String> {
+    for part in cd.split(';') {
+        let trimmed = part.trim();
+        let lower = trimmed.to_lowercase();
+        if let Some(rest) = lower.strip_prefix("filename*=") {
+            let _ = rest;
+            let raw = trimmed.splitn(2, '=').nth(1)?.trim();
+            let val = raw.split("''").nth(1).unwrap_or(raw).trim_matches('"');
+            let decoded = url_decode(val).map(|c| c.into_owned()).unwrap_or_else(|_| val.to_string());
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        } else if lower.starts_with("filename=") {
+            let raw = trimmed.splitn(2, '=').nth(1)?.trim().trim_matches('"');
+            if !raw.is_empty() {
+                return Some(raw.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Fetch an HTTP(S) `.torrent` URL to a temporary `.torrent` file if the
+/// response is actually a BitTorrent metadata file (by URL, filename,
+/// `Content-Type: application/x-bittorrent`, or `Content-Disposition`).
+pub async fn fetch_torrent_to_temp(
+    app: &crate::ctx::AppHandle,
+    url: &str,
+    filename: Option<&str>,
+    headers: Option<&std::collections::HashMap<String, String>>,
+    proxy: Option<&PerDownloadProxy>,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let global_proxy = app
+        .state()
+        .proxy_settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+
+    let (proxy_url, proxy_user, proxy_pass) = match proxy {
+        Some(p) if p.enabled && p.proxy_type != "none" && !p.proxy_host.is_empty() => {
+            let scheme = if p.proxy_type == "socks5" { "socks5" } else { "http" };
+            (
+                format!("{}://{}:{}", scheme, p.proxy_host, p.proxy_port),
+                p.proxy_user.clone(),
+                p.proxy_pass.clone(),
+            )
+        }
+        Some(p) if !p.enabled || p.proxy_type == "none" => (String::new(), String::new(), String::new()),
+        _ if global_proxy.proxy_type != "none" && !global_proxy.proxy_host.is_empty() => {
+            let scheme = if global_proxy.proxy_type == "socks5" { "socks5" } else { "http" };
+            (
+                format!("{}://{}:{}", scheme, global_proxy.proxy_host, global_proxy.proxy_port),
+                global_proxy.proxy_user.clone(),
+                global_proxy.proxy_pass.clone(),
+            )
+        }
+        _ => (String::new(), String::new(), String::new()),
+    };
+
+    let mut builder = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
+        .danger_accept_invalid_certs(!global_proxy.verify_ssl);
+
+    if !proxy_url.is_empty() {
+        let mut req_proxy = reqwest::Proxy::all(&proxy_url)
+            .map_err(|e| format!("Invalid proxy URL: {}", e))?;
+        if !proxy_user.is_empty() {
+            req_proxy = req_proxy.basic_auth(&proxy_user, &proxy_pass);
+        }
+        builder = builder.proxy(req_proxy);
+    }
+
+    if let Some(hdrs) = headers {
+        let mut hdr_map = reqwest::header::HeaderMap::new();
+        for (k, v) in hdrs {
+            if k.eq_ignore_ascii_case("protocol") || k.eq_ignore_ascii_case("user-agent") {
+                continue;
+            }
+            if let (Ok(name), Ok(val)) = (
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                reqwest::header::HeaderValue::from_str(v),
+            ) {
+                hdr_map.insert(name, val);
+            }
+        }
+        builder = builder.default_headers(hdr_map);
+    }
+
+    let client = builder
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch .torrent: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} while fetching .torrent", resp.status()));
+    }
+
+    let final_url = resp.url().to_string();
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    let content_disposition = resp
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let cd_name = extract_cd_torrent_filename(&content_disposition);
+
+    let looks_like_torrent = is_torrent_url_or_name(url, filename)
+        || url_path_ends_with_torrent(&final_url)
+        || content_type.contains("application/x-bittorrent")
+        || content_type.contains("application/x-torrent")
+        || cd_name
+            .as_deref()
+            .map(|n| n.to_lowercase().ends_with(".torrent"))
+            .unwrap_or(false);
+
+    if !looks_like_torrent {
+        return Ok(None);
+    }
+
+    const MAX_TORRENT_BYTES: u64 = 16 * 1024 * 1024;
+    if let Some(len) = resp.content_length() {
+        if len > MAX_TORRENT_BYTES {
+            return Ok(None);
+        }
+    }
+
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read .torrent response: {}", e))?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_TORRENT_BYTES || !bytes.starts_with(b"d") {
+        return Err("Downloaded file is not a valid .torrent metadata file".to_string());
+    }
+
+    let raw_name = cd_name
+        .or_else(|| {
+            filename
+                .map(|f| f.trim().to_string())
+                .filter(|f| f.to_lowercase().ends_with(".torrent"))
+        })
+        .unwrap_or_else(|| extract_filename_from_url(&final_url));
+    let mut clean_name = sanitize_filename(&raw_name);
+    if !clean_name.to_lowercase().ends_with(".torrent") {
+        clean_name.push_str(".torrent");
+    }
+
+    let temp_dir = std::env::temp_dir().join(format!("moonhunt-torrent-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir)
+        .map_err(|e| format!("Failed to create temp dir for .torrent: {}", e))?;
+    let temp_path = temp_dir.join(clean_name);
+    std::fs::write(&temp_path, &bytes)
+        .map_err(|e| format!("Failed to write temp .torrent: {}", e))?;
+
+    Ok(Some(temp_path))
+}
+
 pub async fn add_download(
     app: crate::ctx::AppHandle,
     url: String,
@@ -658,6 +918,9 @@ pub async fn add_download(
     resume: Option<bool>,
 ) -> Result<String, String> {
     let download_url = decode_thunder_url(&url).unwrap_or_else(|| url.clone());
+    if download_url.trim().to_lowercase().starts_with("magnet:") {
+        return add_torrent(Some(download_url), None, dir, None).await;
+    }
     let thunder_tail = decode_thunder_url(&url).map(|_| {
         url.get("thunder://".len()..)
             .unwrap_or("")
@@ -705,6 +968,32 @@ pub async fn add_download(
     // Extra headers (browser-extension cookies/UA).
     let extra_headers: Vec<String> = headers.as_ref().map(build_header_list).unwrap_or_default();
 
+    if schedule.is_none() && should_probe_for_torrent(&download_url, Some(&filename)) {
+        match fetch_torrent_to_temp(&app, &download_url, Some(&filename), headers.as_ref(), proxy.as_ref()).await {
+            Ok(Some(temp_path)) => {
+                let res = add_torrent(
+                    None,
+                    Some(temp_path.to_string_lossy().into_owned()),
+                    Some(effective_dir.clone()),
+                    None,
+                )
+                .await;
+                let _ = std::fs::remove_file(&temp_path);
+                if let Some(parent) = temp_path.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+                return res;
+            }
+            Ok(None) => {}
+            Err(e) if is_torrent_url_or_name(&download_url, Some(&filename)) => {
+                return Err(e);
+            }
+            Err(e) => {
+                println!("[~] Torrent probe skipped for {}: {}", download_url, e);
+            }
+        }
+    }
+
     println!(
         "[~] URL: {} | Filename: {} | Connections: {} | Duplicate: {}",
         download_url, filename, connections, is_duplicate
@@ -736,6 +1025,89 @@ pub async fn add_download(
             map.as_mut().unwrap().insert(download_url.clone(), filtered);
         }
     }
+    // aria2c does not support SOCKS5 proxies — route SOCKS5 downloads directly
+    // through reqwest_download instead of letting aria2 hang at "Waiting for response".
+    let use_socks5 = match proxy.as_ref() {
+        Some(p) if p.enabled && p.proxy_type != "none" => {
+            p.proxy_type == "socks5" && !p.proxy_host.is_empty()
+        }
+        _ => app
+            .state()
+            .proxy_settings
+            .lock()
+            .map(|s| s.proxy_type == "socks5" && !s.proxy_host.is_empty())
+            .unwrap_or(false),
+    };
+    if use_socks5 && schedule.is_none() {
+        let gid = format!("reqwest-{}", uuid::Uuid::new_v4());
+        // Auto-rename if a fresh download collides with an existing file on disk.
+        let mut final_name = filename.clone();
+        if !resume.unwrap_or(false) && std::path::Path::new(&effective_dir).join(&final_name).exists() {
+            let p = std::path::Path::new(&filename);
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(&filename);
+            let ext = p.extension().and_then(|s| s.to_str());
+            for i in 1..=100 {
+                let candidate = match ext {
+                    Some(e) if !e.is_empty() => format!("{stem} ({i}).{e}"),
+                    _ => format!("{stem} ({i})"),
+                };
+                if !std::path::Path::new(&effective_dir).join(&candidate).exists() {
+                    final_name = candidate;
+                    break;
+                }
+            }
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        if let Ok(mut set) = app.state().active_reqwest_downloads.lock() {
+            set.insert(gid.clone());
+        }
+        let record = DownloadRecord {
+            gid: gid.clone(),
+            filename: final_name.clone(),
+            url: download_url.clone(),
+            size: "0".to_string(),
+            status: "active".to_string(),
+            progress: 0,
+            added_at: now_ms,
+            path: Some(std::path::Path::new(&effective_dir).join(&final_name).to_string_lossy().to_string()),
+            connections: Some(1),
+            source: Some("reqwest".to_string()),
+            ytdlp_token: None,
+            proxy: proxy_db.clone(),
+            size_bytes: None,
+        };
+        let _ = crate::db::upsert_download(app.clone(), record);
+        let app_clone = app.clone();
+        let gid_clone = gid.clone();
+        let url_clone = download_url.clone();
+        let fname_clone = final_name;
+        let dir_clone = Some(effective_dir.clone());
+        let hdrs_clone = headers.clone();
+        let do_resume = resume.unwrap_or(false);
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("Failed to create tokio runtime for SOCKS5 download");
+            rt.block_on(async {
+                let _ = reqwest_download(
+                    app_clone,
+                    Some(gid_clone),
+                    url_clone,
+                    fname_clone,
+                    dir_clone,
+                    hdrs_clone,
+                    do_resume,
+                )
+                .await;
+            });
+        });
+        return Ok(json!({"gid": gid, "duplicate": is_duplicate}).to_string());
+    }
+
     let client = Aria2Client::new()?;
     let gid = client.add_uri(&[download_url.clone()], options).await?;
 
@@ -807,14 +1179,44 @@ pub async fn add_torrent(
         if !m.to_lowercase().starts_with("magnet:") {
             return Err("Not a valid magnet link (must start with magnet:)".to_string());
         }
-        println!("[~] Adding magnet: {} â†’ {}", m, effective_dir);
+        println!("[~] Adding magnet: {} -> {}", m, effective_dir);
+        std::fs::create_dir_all(&effective_dir)
+            .map_err(|e| format!("Failed to create download folder: {}", e))?;
 
         let mut options = Map::new();
         options.insert("dir".to_string(), json!(effective_dir));
         // Magnet + file selection: aria2 can't select files before metadata
         // is fetched, so this is only honored for .torrent files.
-        let gid = client.add_uri(&[m], options).await?;
-        println!("[âœ“] Magnet added, GID: {}", gid);
+        let mut gid = client.add_uri(&[m.clone()], options.clone()).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        if let Ok(st) = client.tell_status(&gid).await {
+            if st["status"].as_str() == Some("error") && st["errorCode"].as_str() == Some("12") {
+                let err_msg = st["errorMessage"].as_str().unwrap_or("");
+                let hash = err_msg
+                    .split_whitespace()
+                    .find(|w| w.len() == 40 && w.chars().all(|c| c.is_ascii_hexdigit()))
+                    .map(|s| s.to_lowercase());
+                let _ = client.remove_download_result(&gid).await;
+                let mut cleared_stopped = false;
+                if let (Some(h), Ok(stopped)) = (&hash, client.tell_stopped(0, 200).await) {
+                    for item in stopped {
+                        if item["infoHash"].as_str().map(|s| s.to_lowercase()) == Some(h.clone()) {
+                            if let Some(old_gid) = item["gid"].as_str() {
+                                if client.remove_download_result(old_gid).await.is_ok() {
+                                    cleared_stopped = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if cleared_stopped {
+                    gid = client.add_uri(&[m], options).await?;
+                } else {
+                    return Err("This magnet/torrent is already in your download queue".to_string());
+                }
+            }
+        }
+        println!("[✓] Magnet added, GID: {}", gid);
         return Ok(json!({"gid": gid, "type": "magnet"}).to_string());
     }
 
@@ -831,25 +1233,75 @@ pub async fn add_torrent(
         let bytes = std::fs::read(path)
             .map_err(|e| format!("Failed to read torrent file {}: {}", p, e))?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        println!("[~] Adding .torrent {} ({} bytes) â†’ {}", p, bytes.len(), effective_dir);
+        println!("[~] Adding .torrent {} ({} bytes) -> {}", p, bytes.len(), effective_dir);
+        std::fs::create_dir_all(&effective_dir)
+            .map_err(|e| format!("Failed to create download folder: {}", e))?;
 
         let mut options = Map::new();
         options.insert("dir".to_string(), json!(effective_dir));
         // Restrict to selected files if a subset was chosen (aria2 select-file,
         // 1-based indices). When null, all files download.
         if let Some(files) = selected_files {
-            if !files.is_empty() {
-                let sel = files
-                    .iter()
-                    .map(|i| i.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                options.insert("select-file".to_string(), json!(sel));
-                println!("[~] select-file={}", sel);
+            if files.is_empty() {
+                return Err("Select at least one file to download from the torrent".to_string());
+            }
+            let sel = files
+                .iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            options.insert("select-file".to_string(), json!(sel));
+            println!("[~] select-file={}", sel);
+        }
+        let mut gid = client.add_torrent(&b64, &[], options.clone()).await?;
+        // aria2 may immediately mark the added torrent as:
+        // - errorCode=12 ("InfoHash ... is already registered.") when a prior
+        //   completed/failed entry with the same infoHash is in stopped cache.
+        // - errorCode=13 ("File ... exists, but a control file(*.aria2) does not exist.")
+        //   when a leftover file sits at the destination without a .aria2 control file.
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        for _attempt in 0..2 {
+            let Ok(st) = client.tell_status(&gid).await else { break };
+            if st["status"].as_str() != Some("error") {
+                break;
+            }
+            match st["errorCode"].as_str() {
+                Some("12") => {
+                    let err_msg = st["errorMessage"].as_str().unwrap_or("");
+                    let hash = err_msg
+                        .split_whitespace()
+                        .find(|w| w.len() == 40 && w.chars().all(|c| c.is_ascii_hexdigit()))
+                        .map(|s| s.to_lowercase());
+                    let _ = client.remove_download_result(&gid).await;
+                    let mut cleared_stopped = false;
+                    if let (Some(h), Ok(stopped)) = (&hash, client.tell_stopped(0, 200).await) {
+                        for item in stopped {
+                            if item["infoHash"].as_str().map(|s| s.to_lowercase()) == Some(h.clone()) {
+                                if let Some(old_gid) = item["gid"].as_str() {
+                                    if client.remove_download_result(old_gid).await.is_ok() {
+                                        cleared_stopped = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if cleared_stopped {
+                        gid = client.add_torrent(&b64, &[], options.clone()).await?;
+                        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    } else {
+                        return Err("This torrent is already in your download queue".to_string());
+                    }
+                }
+                Some("13") => {
+                    let _ = client.remove_download_result(&gid).await;
+                    options.insert("allow-overwrite".to_string(), json!("true"));
+                    gid = client.add_torrent(&b64, &[], options.clone()).await?;
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                }
+                _ => break,
             }
         }
-        let gid = client.add_torrent(&b64, &[], options).await?;
-        println!("[âœ“] Torrent added, GID: {}", gid);
+        println!("[✓] Torrent added, GID: {}", gid);
         return Ok(json!({"gid": gid, "type": "torrent"}).to_string());
     }
 
@@ -868,7 +1320,10 @@ pub fn parse_torrent_files(torrent_path: String) -> Result<Vec<serde_json::Value
 
     // Minimal bencode parser: we only need to walk the top-level dict and find
     // "name" / "files" keys (multi-file) or "name" + "length" (single-file).
-    fn parse_bencode(data: &[u8], pos: &mut usize) -> Result<serde_json::Value, String> {
+    fn parse_bencode(data: &[u8], pos: &mut usize, depth: usize) -> Result<serde_json::Value, String> {
+        if depth > 128 {
+            return Err("Torrent nesting depth limit exceeded".to_string());
+        }
         if *pos >= data.len() {
             return Err("Unexpected end of torrent data".to_string());
         }
@@ -891,7 +1346,7 @@ pub fn parse_torrent_files(torrent_path: String) -> Result<Vec<serde_json::Value
                 *pos += 1;
                 let mut arr = Vec::new();
                 while *pos < data.len() && data[*pos] != b'e' {
-                    arr.push(parse_bencode(data, pos)?);
+                    arr.push(parse_bencode(data, pos, depth + 1)?);
                 }
                 if *pos >= data.len() {
                     return Err("Unterminated list in torrent".to_string());
@@ -903,8 +1358,8 @@ pub fn parse_torrent_files(torrent_path: String) -> Result<Vec<serde_json::Value
                 *pos += 1;
                 let mut map = serde_json::Map::new();
                 while *pos < data.len() && data[*pos] != b'e' {
-                    let key = parse_bencode(data, pos)?;
-                    let val = parse_bencode(data, pos)?;
+                    let key = parse_bencode(data, pos, depth + 1)?;
+                    let val = parse_bencode(data, pos, depth + 1)?;
                     if let Some(k) = key.as_str() {
                         map.insert(k.to_string(), val);
                     }
@@ -927,11 +1382,12 @@ pub fn parse_torrent_files(torrent_path: String) -> Result<Vec<serde_json::Value
                     .map_err(|_| "Invalid string length".to_string())?;
                 let len: usize = len_str.parse().map_err(|_| "Invalid string length value".to_string())?;
                 *pos += 1; // consume ':'
-                if *pos + len > data.len() {
+                let end = pos.checked_add(len).ok_or("String length overflow in torrent")?;
+                if end > data.len() {
                     return Err("String length exceeds torrent data".to_string());
                 }
-                let s = &data[*pos..*pos + len];
-                *pos += len;
+                let s = &data[*pos..end];
+                *pos = end;
                 // Try UTF-8; if not valid, fall back to hex/escaped
                 match std::str::from_utf8(s) {
                     Ok(utf) => Ok(serde_json::Value::String(utf.to_string())),
@@ -943,7 +1399,7 @@ pub fn parse_torrent_files(torrent_path: String) -> Result<Vec<serde_json::Value
     }
 
     let mut pos = 0usize;
-    let root = parse_bencode(&bytes, &mut pos)?;
+    let root = parse_bencode(&bytes, &mut pos, 0)?;
     let info = root.get("info").ok_or("No info dict in torrent")?;
 
     let mut files: Vec<serde_json::Value> = Vec::new();
@@ -1102,7 +1558,499 @@ pub async fn confirm_download_action(
     Ok(gid)
 }
 
+/// Stop seeding a completed BitTorrent transfer without deleting its files.
+/// Persists the completed row to the DB and clears the active seeder in aria2.
+pub async fn stop_seeding(app: crate::ctx::AppHandle, gid: String) -> Result<String, String> {
+    let client = Aria2Client::new()?;
+    let status_val = client.tell_status(&gid).await.ok();
+
+    let mut filename = status_val
+        .as_ref()
+        .and_then(|v| {
+            v.get("bittorrent")
+                .and_then(|b| b.get("info"))
+                .and_then(|i| i.get("name"))
+                .and_then(|n| n.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    v.get("files")
+                        .and_then(|f| f.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|f| f.get("path"))
+                        .and_then(|p| p.as_str())
+                        .and_then(|p| std::path::Path::new(p).file_name().and_then(|n| n.to_str()))
+                })
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let path = status_val
+        .as_ref()
+        .and_then(|v| {
+            v.get("files")
+                .and_then(|f| f.as_array())
+                .and_then(|a| a.first())
+                .and_then(|f| f.get("path"))
+                .and_then(|p| p.as_str())
+                .map(str::to_owned)
+        });
+    let total = status_val
+        .as_ref()
+        .and_then(|v| v.get("totalLength"))
+        .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+        .unwrap_or(0);
+    let mut url = status_val
+        .as_ref()
+        .and_then(|v| {
+            v.get("files")
+                .and_then(|f| f.as_array())
+                .and_then(|a| a.first())
+                .and_then(|f| f.get("uris"))
+                .and_then(|u| u.as_array())
+                .and_then(|u| u.first())
+                .and_then(|u| u.get("uri"))
+                .and_then(|s| s.as_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    if url.is_empty() {
+        if let Some(hash) = status_val
+            .as_ref()
+            .and_then(|v| v.get("infoHash"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            url = format!("magnet:?xt=urn:btih:{hash}");
+        }
+    }
+    let existing = crate::db::get_download_by_gid(app.clone(), gid.clone())
+        .ok()
+        .flatten();
+    let rec_str = |key: &str| -> Option<String> {
+        existing
+            .as_ref()
+            .and_then(|r| r.get(key))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    if filename.is_empty() {
+        filename = rec_str("filename").unwrap_or_else(|| gid.clone());
+    }
+
+    // Stop seeding in aria2 (files stay untouched on disk) and remove from
+    // aria2's stopped cache so it doesn't show as "removed".
+    let target_hash = extract_btih_hash(&url, status_val.as_ref());
+    let _ = client.remove(&gid).await;
+    let _ = client.remove_download_result(&gid).await;
+    if let Some(ref hash) = target_hash {
+        if let Ok(active) = client.tell_active().await {
+            for item in active {
+                let ih = item.get("infoHash").and_then(|v| v.as_str()).unwrap_or("");
+                if ih.eq_ignore_ascii_case(hash) {
+                    if let Some(other_gid) = item.get("gid").and_then(|v| v.as_str()) {
+                        let _ = client.remove(other_gid).await;
+                        let _ = client.remove_download_result(other_gid).await;
+                    }
+                }
+            }
+        }
+        if let Ok(waiting) = client.tell_waiting(0, 50).await {
+            for item in waiting {
+                let ih = item.get("infoHash").and_then(|v| v.as_str()).unwrap_or("");
+                if ih.eq_ignore_ascii_case(hash) {
+                    if let Some(other_gid) = item.get("gid").and_then(|v| v.as_str()) {
+                        let _ = client.remove(other_gid).await;
+                        let _ = client.remove_download_result(other_gid).await;
+                    }
+                }
+            }
+        }
+    }
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let added_at = existing
+        .as_ref()
+        .and_then(|r| r.get("added_at"))
+        .and_then(|v| v.as_i64())
+        .filter(|t| *t > 0)
+        .unwrap_or(now_ms);
+    let final_url = if url.is_empty() {
+        rec_str("url").unwrap_or_default()
+    } else {
+        url
+    };
+    let final_path = path.or_else(|| rec_str("path"));
+    let size_str = crate::util::format_bytes(total);
+    let record = DownloadRecord {
+        gid: gid.clone(),
+        filename: filename.clone(),
+        url: final_url.clone(),
+        size: size_str.clone(),
+        status: "complete".to_string(),
+        progress: 100,
+        added_at,
+        path: final_path.clone(),
+        connections: Some(1),
+        source: Some("torrent".to_string()),
+        ytdlp_token: None,
+        proxy: None,
+        size_bytes: Some(total),
+    };
+    crate::db::upsert_download(app.clone(), record)?;
+    let _ = app.emit(
+        "download-live-log",
+        &serde_json::json!({ "gid": gid, "text": "" }),
+    );
+    let _ = app.emit(
+        "download-progress",
+        &serde_json::json!({
+            "gid": gid,
+            "filename": filename,
+            "url": final_url,
+            "path": final_path.unwrap_or_default(),
+            "status": "complete",
+            "totalLength": total.to_string(),
+            "completedLength": total.to_string(),
+            "downloadSpeed": "0",
+            "uploadSpeed": "0",
+            "progress": 100,
+            "size": size_str,
+            "sizeBytes": total,
+            "isTorrent": true,
+        }),
+    );
+    Ok("Seeding stopped".to_string())
+}
+
+static SEEDING_HANDOFFS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, Value>>,
+> = std::sync::OnceLock::new();
+
+pub(crate) fn seeding_handoffs(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, Value>> {
+    SEEDING_HANDOFFS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Extract a 40-char hex BitTorrent infoHash from an aria2 status object or a `magnet:` URI.
+fn extract_btih_hash(url: &str, status_val: Option<&Value>) -> Option<String> {
+    if let Some(h) = status_val
+        .and_then(|v| v.get("infoHash"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(h.to_ascii_lowercase());
+    }
+    let lower = url.to_ascii_lowercase();
+    let idx = lower.find("xt=urn:btih:")?;
+    let rest = &url[idx + "xt=urn:btih:".len()..];
+    let raw = rest.split('&').next().unwrap_or("").trim();
+    if raw.len() == 40 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(raw.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Start seeding an already-completed BitTorrent download from its existing
+/// files on disk without re-downloading.
+pub async fn seed_torrent(app: crate::ctx::AppHandle, gid: String) -> Result<String, String> {
+    use base64::Engine as _;
+
+    let client = Aria2Client::new()?;
+    let record = crate::db::get_download_by_gid(app.clone(), gid.clone())
+        .ok()
+        .flatten();
+    let status_val = client.tell_status(&gid).await.ok();
+
+    let mut url = record
+        .as_ref()
+        .and_then(|r| r.get("url").and_then(|u| u.as_str()))
+        .unwrap_or("")
+        .to_string();
+    if url.is_empty() {
+        if let Some(ref st) = status_val {
+            url = st
+                .get("files")
+                .and_then(|f| f.as_array())
+                .and_then(|a| a.first())
+                .and_then(|f| f.get("uris"))
+                .and_then(|u| u.as_array())
+                .and_then(|u| u.first())
+                .and_then(|u| u.get("uri"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            if url.is_empty() {
+                if let Some(hash) = st.get("infoHash").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    url = format!("magnet:?xt=urn:btih:{hash}");
+                }
+            }
+        }
+    }
+    if url.is_empty() {
+        return Err("Original .torrent or magnet link not available for seeding".to_string());
+    }
+
+    let target_hash = extract_btih_hash(&url, status_val.as_ref());
+
+    // Guard against aria2 errorCode 12 ("InfoHash ... is already registered."):
+    // if aria2 already has an active or waiting transfer for this infoHash, do
+    // not submit a duplicate magnet/torrent.
+    if let Some(ref hash) = target_hash {
+        let mut existing_live_gid: Option<String> = None;
+        if let Ok(active) = client.tell_active().await {
+            for item in active {
+                if item
+                    .get("infoHash")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|ih| ih.eq_ignore_ascii_case(hash))
+                {
+                    existing_live_gid = item.get("gid").and_then(|v| v.as_str()).map(str::to_owned);
+                    break;
+                }
+            }
+        }
+        if existing_live_gid.is_none() {
+            if let Ok(waiting) = client.tell_waiting(0, 50).await {
+                for item in waiting {
+                    if item
+                        .get("infoHash")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|ih| ih.eq_ignore_ascii_case(hash))
+                    {
+                        existing_live_gid = item.get("gid").and_then(|v| v.as_str()).map(str::to_owned);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(live_gid) = existing_live_gid {
+            if live_gid != gid {
+                let _ = crate::db::remove_download_from_db(app.clone(), gid.clone());
+                let _ = app.emit("download-removed", &gid);
+            }
+            return Ok("Seeding started".to_string());
+        }
+        // Also clear any stale stopped errorCode=12 [METADATA] entries for this hash.
+        if let Ok(stopped) = client.tell_stopped(0, 50).await {
+            for item in stopped {
+                if item
+                    .get("infoHash")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|ih| ih.eq_ignore_ascii_case(hash))
+                {
+                    if let Some(sgid) = item.get("gid").and_then(|v| v.as_str()) {
+                        let _ = client.remove_download_result(sgid).await;
+                    }
+                }
+            }
+        }
+    }
+
+    let filename = record
+        .as_ref()
+        .and_then(|r| r.get("filename").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_string();
+    let stored_path = record
+        .as_ref()
+        .and_then(|r| r.get("path").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_string();
+
+    let dir = if let Some(d) = status_val
+        .as_ref()
+        .and_then(|v| v.get("dir"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        d.to_string()
+    } else if !stored_path.is_empty() {
+        let p = std::path::Path::new(&stored_path);
+        if p.is_dir() {
+            p.parent()
+                .unwrap_or(p)
+                .to_string_lossy()
+                .to_string()
+        } else {
+            let parent = p.parent().unwrap_or(p);
+            let grandparent = parent.parent();
+            let default_dir = default_download_dir().ok();
+            let is_multi_in_named_dir = !filename.is_empty()
+                && parent
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n == filename);
+            let is_multi_in_default_dir = grandparent.is_some_and(|gp| {
+                default_dir
+                    .as_deref()
+                    .is_some_and(|dd| gp == std::path::Path::new(dd))
+                    || target_hash.as_ref().is_some_and(|h| {
+                        gp.join(format!("{h}.torrent")).is_file()
+                            || gp.join(format!("{}.torrent", h.to_ascii_uppercase())).is_file()
+                    })
+            });
+            if is_multi_in_named_dir || is_multi_in_default_dir {
+                grandparent
+                    .unwrap_or(parent)
+                    .to_string_lossy()
+                    .to_string()
+            } else {
+                parent.to_string_lossy().to_string()
+            }
+        }
+    } else {
+        default_download_dir()?
+    };
+
+    let _ = client.remove_download_result(&gid).await;
+
+    let mut options = Map::new();
+    options.insert("dir".to_string(), json!(dir));
+    options.insert("bt-seed-unverified".to_string(), json!("true"));
+    options.insert("auto-file-renaming".to_string(), json!("false"));
+    options.insert("allow-overwrite".to_string(), json!("false"));
+    options.insert("seed-time".to_string(), json!("1440"));
+
+    let lower = url.to_lowercase();
+    let local_path = std::path::Path::new(&url);
+    // If aria2 saved `<dir>/<infoHash>.torrent` via `--bt-save-metadata=true`,
+    // load it directly so seeding starts immediately without re-fetching [METADATA].
+    let saved_torrent_path = target_hash.as_ref().and_then(|h| {
+        let low = std::path::Path::new(&dir).join(format!("{h}.torrent"));
+        if low.is_file() {
+            return Some(low);
+        }
+        let up = std::path::Path::new(&dir).join(format!("{}.torrent", h.to_ascii_uppercase()));
+        up.is_file().then_some(up)
+    });
+
+    let new_gid = if lower.starts_with("magnet:") {
+        if let Some(ref tp) = saved_torrent_path {
+            let bytes = std::fs::read(tp)
+                .map_err(|e| format!("Failed to read saved torrent metadata: {e}"))?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            client.add_torrent(&b64, &[], options).await?
+        } else {
+            client.add_uri(&[url.clone()], options).await?
+        }
+    } else if local_path.is_file() {
+        let bytes = std::fs::read(local_path)
+            .map_err(|e| format!("Failed to read torrent file: {e}"))?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        client.add_torrent(&b64, &[], options).await?
+    } else if lower.starts_with("http://") || lower.starts_with("https://") {
+        let torrent_path = fetch_torrent_to_temp(&app, &url, None, None, None)
+            .await?
+            .ok_or_else(|| "URL did not return a .torrent file".to_string())?;
+        let bytes = std::fs::read(&torrent_path)
+            .map_err(|e| format!("Failed to read torrent file: {e}"))?;
+        let _ = std::fs::remove_file(&torrent_path);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        client.add_torrent(&b64, &[], options).await?
+    } else {
+        return Err(format!("Torrent file not found: {url}"));
+    };
+
+    if new_gid != gid {
+        // Preserve filename, full magnet/torrent URL, and size under the new GID
+        // so the UI transitions cleanly from Completed -> Seeding without duplicating
+        // or flashing a `[METADATA]` card.
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let display_name = if filename.is_empty() {
+            gid.clone()
+        } else {
+            filename.clone()
+        };
+        let size = record
+            .as_ref()
+            .and_then(|r| r.get("size").and_then(|v| v.as_str()))
+            .unwrap_or("0 B")
+            .to_string();
+        let size_bytes = record
+            .as_ref()
+            .and_then(|r| r.get("size_bytes").and_then(|v| v.as_u64()));
+        let added_at = record
+            .as_ref()
+            .and_then(|r| r.get("added_at").and_then(|v| v.as_i64()))
+            .filter(|t| *t > 0)
+            .unwrap_or(now_ms);
+        let total_len_str = size_bytes.unwrap_or(0).to_string();
+        let preserved = serde_json::json!({
+            "gid": new_gid,
+            "filename": display_name,
+            "url": url,
+            "path": stored_path,
+            "dir": dir,
+            "status": "seeding",
+            "seeder": "true",
+            "totalLength": total_len_str,
+            "completedLength": total_len_str,
+            "downloadSpeed": "0",
+            "uploadSpeed": "0",
+            "progress": 100,
+            "size": size,
+            "sizeBytes": size_bytes.unwrap_or(0),
+            "addedAt": added_at,
+            "isTorrent": true,
+        });
+        if lower.starts_with("magnet:") && saved_torrent_path.is_none() {
+            if let Ok(mut map) = seeding_handoffs().lock() {
+                map.insert(new_gid.clone(), preserved.clone());
+            }
+        }
+        let _ = app.emit("download-progress", &preserved);
+        let _ = app.emit(
+            "download-live-log",
+            &serde_json::json!({
+                "gid": new_gid,
+                "text": if saved_torrent_path.is_none() && lower.starts_with("magnet:") {
+                    "Fetching metadata for seeding..."
+                } else {
+                    "Starting seeding..."
+                }
+            }),
+        );
+        let _ = crate::db::upsert_download(
+            app.clone(),
+            DownloadRecord {
+                gid: new_gid,
+                filename: display_name,
+                url: url.clone(),
+                size,
+                status: "seeding".to_string(),
+                progress: 100,
+                added_at,
+                path: if stored_path.is_empty() { None } else { Some(stored_path) },
+                connections: Some(0),
+                source: Some(if lower.starts_with("magnet:") { "magnet" } else { "torrent" }.to_string()),
+                ytdlp_token: None,
+                proxy: None,
+                size_bytes,
+            },
+        );
+        let _ = crate::db::remove_download_from_db(app.clone(), gid.clone());
+        let _ = app.emit("download-removed", &gid);
+    }
+    Ok("Seeding started".to_string())
+}
+
 pub async fn remove_download(app: crate::ctx::AppHandle, gid: String) -> Result<String, String> {
+    remove_download_with_delete(app, gid, None).await
+}
+
+pub async fn remove_download_with_delete(
+    app: crate::ctx::AppHandle,
+    gid: String,
+    delete_files: Option<bool>,
+) -> Result<String, String> {
     // Look up the download record for file path info (before removing it)
     let record = crate::db::get_download_by_gid(app.clone(), gid.clone())
         .ok()
@@ -1112,10 +2060,24 @@ pub async fn remove_download(app: crate::ctx::AppHandle, gid: String) -> Result<
         .and_then(|r| r.get("filename").and_then(|f| f.as_str()))
         .unwrap_or("")
         .to_string();
+    let record_path = record
+        .as_ref()
+        .and_then(|r| r.get("path").and_then(|f| f.as_str()))
+        .map(str::to_owned);
+
+    if let Ok(mut handoffs) = seeding_handoffs().lock() {
+        handoffs.remove(&gid);
+    }
 
     let client = Aria2Client::new()?;
     // Mark cancelled FIRST so the polling loop never shows "complete" for this GID
     crate::extension::mark_cancelled(&gid);
+    if let Ok(mut cancelled) = app.state().cancelled_reqwest_downloads.lock() {
+        cancelled.insert(gid.clone());
+    }
+    if let Ok(mut paused) = app.state().paused_reqwest_downloads.lock() {
+        paused.remove(&gid);
+    }
     println!("[>] Attempting to remove active download: {}", gid);
 
     let mut removed_ok = false;
@@ -1158,9 +2120,9 @@ pub async fn remove_download(app: crate::ctx::AppHandle, gid: String) -> Result<
         }
     }
 
-    // Delete file from disk if setting is enabled (best-effort, never fail the command)
-    if removed_ok && !filename.is_empty() {
-        if let Err(e) = delete_file_if_enabled(&filename) {
+    // Delete file from disk if requested or enabled in settings (best-effort, never fail the command)
+    if removed_ok && (!filename.is_empty() || record_path.is_some()) {
+        if let Err(e) = delete_file_if_enabled(&filename, record_path.as_deref(), delete_files) {
             println!("[!] File deletion failed (non-fatal): {}", e);
         }
     }
@@ -1175,12 +2137,20 @@ pub async fn remove_download(app: crate::ctx::AppHandle, gid: String) -> Result<
     }
 }
 
-/// If `delete_file_on_cancel` is enabled in settings, delete the file from disk.
+/// If `delete_files` is `Some(true)` (or `None` and `delete_file_on_cancel` is enabled),
+/// delete the file or multi-file torrent directory from disk inside the configured download dir.
 /// Also deletes the aria2 control file (`.aria2` sidecar) if present.
-fn delete_file_if_enabled(filename: &str) -> Result<(), String> {
+fn delete_file_if_enabled(
+    filename: &str,
+    record_path: Option<&str>,
+    delete_files: Option<bool>,
+) -> Result<(), String> {
+    if delete_files == Some(false) {
+        return Ok(());
+    }
     // Read setting directly from DB to avoid stale AppState
     let settings = crate::db::load_settings_from_db()?;
-    if !settings.delete_file_on_cancel {
+    if !delete_files.unwrap_or(settings.delete_file_on_cancel) {
         return Ok(());
     }
     let dir = &settings.download_location;
@@ -1194,41 +2164,43 @@ fn delete_file_if_enabled(filename: &str) -> Result<(), String> {
         }
     };
 
-    let file_path = std::path::Path::new(dir).join(filename);
-
-    // If file doesn't exist, treat as no-op
-    if !file_path.exists() {
-        println!("[remove] File not found (already deleted?): {}", file_path.display());
-        return Ok(());
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if !filename.is_empty() {
+        candidates.push(std::path::Path::new(dir).join(filename));
     }
-
-    // Canonicalize the target file and ensure it's inside the configured download dir
-    let canonical_file = match std::fs::canonicalize(&file_path) {
-        Ok(p) => p,
-        Err(e) => {
-            println!("[remove] Failed to canonicalize file {}: {}", file_path.display(), e);
-            return Ok(());
+    if let Some(rp) = record_path.filter(|s| !s.is_empty()) {
+        let p = std::path::Path::new(rp);
+        if p.exists() {
+            candidates.push(p.to_path_buf());
         }
-    };
-
-    if !canonical_file.starts_with(&canonical_dir) {
-        // Refuse to delete files outside the configured download directory
-        println!("[!] Refusing to delete file outside download dir: {}", canonical_file.display());
-        return Err(format!("Refusing to delete file outside download directory: {}", canonical_file.display()));
     }
 
-    // Delete the main file
-    println!("[remove] Deleting file: {}", canonical_file.display());
-    std::fs::remove_file(&canonical_file)
-        .map_err(|e| format!("Failed to delete file {}: {}", canonical_file.display(), e))?;
-    println!("[âœ“] Deleted file: {}", canonical_file.display());
-
-    // Delete aria2 control file (.aria2 sidecar)
-    let control_file = format!("{}.aria2", canonical_file.display());
-    let control_path = std::path::Path::new(&control_file);
-    if control_path.exists() {
-        println!("[remove] Deleting aria2 control file: {}", control_path.display());
-        let _ = std::fs::remove_file(control_path);
+    for target_path in candidates {
+        if !target_path.exists() {
+            continue;
+        }
+        let Ok(canonical_target) = std::fs::canonicalize(&target_path) else {
+            continue;
+        };
+        if !canonical_target.starts_with(&canonical_dir) || canonical_target == canonical_dir {
+            println!("[!] Refusing to delete path outside download dir: {}", canonical_target.display());
+            continue;
+        }
+        if canonical_target.is_dir() {
+            println!("[remove] Deleting directory: {}", canonical_target.display());
+            std::fs::remove_dir_all(&canonical_target)
+                .map_err(|e| format!("Failed to delete directory {}: {}", canonical_target.display(), e))?;
+        } else {
+            println!("[remove] Deleting file: {}", canonical_target.display());
+            std::fs::remove_file(&canonical_target)
+                .map_err(|e| format!("Failed to delete file {}: {}", canonical_target.display(), e))?;
+        }
+        let control_file = format!("{}.aria2", canonical_target.display());
+        let control_path = std::path::Path::new(&control_file);
+        if control_path.exists() {
+            let _ = std::fs::remove_file(control_path);
+        }
+        break;
     }
 
     Ok(())
@@ -1726,10 +2698,12 @@ fn parse_proxy_url(url: &str) -> Option<(String, u32)> {
 
 pub async fn reqwest_download(
     app: crate::ctx::AppHandle,
+    gid: Option<String>,
     url: String,
     filename: String,
     dir: Option<String>,
     headers: Option<std::collections::HashMap<String, String>>,
+    resume: bool,
 ) -> Result<String, String> {
     let download_dir = if let Some(d) = dir.filter(|s| !s.trim().is_empty()) {
         d
@@ -1769,50 +2743,291 @@ pub async fn reqwest_download(
         builder = builder.default_headers(hdr_map);
     }
 
-    let client = builder.build().map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+    // Register as an active reqwest retry immediately and clear the failed
+    // aria2 stopped entry so the poller stops emitting the stale error row.
+    struct ReqwestGuard {
+        app: crate::ctx::AppHandle,
+        gid: Option<String>,
+    }
+    impl Drop for ReqwestGuard {
+        fn drop(&mut self) {
+            if let Some(ref g) = self.gid {
+                if let Ok(mut set) = self.app.state().active_reqwest_downloads.lock() {
+                    set.remove(g);
+                }
+            }
+        }
+    }
+    if let Some(ref orig_gid) = gid {
+        if let Ok(mut set) = app.state().active_reqwest_downloads.lock() {
+            set.insert(orig_gid.clone());
+        }
+        if let Ok(client) = Aria2Client::new() {
+            let _ = client.remove_download_result(orig_gid).await;
+        }
+    }
+    let _guard = ReqwestGuard { app: app.clone(), gid: gid.clone() };
 
-    let response = client.get(&url).send().await.map_err(|e| format!("Request failed: {}", e))?;
+    let emit_log = |msg: &str| {
+        if let Some(ref orig_gid) = gid {
+            let _ = app.emit(
+                "download-live-log",
+                &serde_json::json!({ "gid": orig_gid, "text": msg }),
+            );
+        }
+    };
+    let path_str = file_path.to_string_lossy().to_string();
+    let emit_progress = |st: &str, completed: u64, total_len: u64, speed_bps: u64, err_msg: Option<&str>| {
+        if let Some(ref orig_gid) = gid {
+            let mut payload = serde_json::json!({
+                "gid": orig_gid,
+                "status": st,
+                "filename": filename,
+                "path": path_str,
+                "url": url,
+                "completedLength": completed.to_string(),
+                "totalLength": total_len.to_string(),
+                "downloadSpeed": speed_bps.to_string(),
+                "connections": "1",
+            });
+            if let Some(msg) = err_msg {
+                payload["errorMessage"] = serde_json::json!(msg);
+            }
+            let _ = app.emit("download-progress", &payload);
+        }
+    };
+    let host = url
+        .split("://")
+        .nth(1)
+        .and_then(|s| s.split('/').next())
+        .and_then(|s| s.split(':').next())
+        .unwrap_or("server");
+    emit_log(&format!("Connecting to {} via HTTP...", host));
+    emit_progress("active", 0, 0, 0, None);
+
+    let client = builder.build().map_err(|e| {
+        let msg = format!("Failed to build HTTP client: {}", e);
+        emit_log("");
+        emit_progress("error", 0, 0, 0, Some(&msg));
+        msg
+    })?;
+
+    let existing_len = if resume {
+        std::fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    let mut req = client.get(&url);
+    if existing_len > 0 {
+        req = req.header(reqwest::header::RANGE, format!("bytes={}-", existing_len));
+    }
+    let response = req.send().await.map_err(|e| {
+        let msg = format!("Request failed: {}", e);
+        emit_log("");
+        emit_progress("error", 0, 0, 0, Some(&msg));
+        msg
+    })?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("HTTP {} {}", status.as_u16(), status.canonical_reason().unwrap_or("")));
+        let msg = format!("HTTP {} {}", status.as_u16(), status.canonical_reason().unwrap_or(""));
+        emit_log("");
+        emit_progress("error", 0, 0, 0, Some(&msg));
+        return Err(msg);
     }
 
-    let total = response.content_length().unwrap_or(0);
-    println!("[reqwest] Response: {} â€” {} bytes", status, total);
+    let resuming = status == reqwest::StatusCode::PARTIAL_CONTENT && existing_len > 0;
+    let resp_len = response.content_length().unwrap_or(0);
+    let total = if resuming && resp_len > 0 {
+        existing_len + resp_len
+    } else {
+        resp_len
+    };
+    let mut downloaded: u64 = if resuming { existing_len } else { 0 };
+    println!("[reqwest] Response: {} — {} bytes (resuming={})", status, total, resuming);
+    emit_progress("active", downloaded, total, 0, None);
+    if total > 0 {
+        emit_log(&format!("Downloading via HTTP ({})...", crate::util::format_bytes(total)));
+    } else {
+        emit_log("Downloading via HTTP...");
+    }
 
-    let mut file = std::fs::File::create(&file_path).map_err(|e| format!("Failed to create file: {}", e))?;
+    let mut file = if resuming {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file_path)
+            .map_err(|e| {
+                let msg = format!("Failed to open partial file: {}", e);
+                emit_log("");
+                emit_progress("error", downloaded, total, 0, Some(&msg));
+                msg
+            })?
+    } else {
+        std::fs::File::create(&file_path).map_err(|e| {
+            let msg = format!("Failed to create file: {}", e);
+            emit_log("");
+            emit_progress("error", 0, total, 0, Some(&msg));
+            msg
+        })?
+    };
     let mut stream = response.bytes_stream();
     use futures_util::StreamExt;
-    let mut downloaded: u64 = 0;
+    let mut last_emit = std::time::Instant::now();
+    let mut last_bytes: u64 = downloaded;
+    let mut rate_window_start = std::time::Instant::now();
+    let mut rate_window_bytes: u64 = 0;
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("Download stream error: {}", e))?;
-        std::io::Write::write_all(&mut file, &chunk).map_err(|e| format!("Write error: {}", e))?;
+        if let Some(ref orig_gid) = gid {
+            let is_cancelled = app
+                .state()
+                .cancelled_reqwest_downloads
+                .lock()
+                .map(|mut s| s.remove(orig_gid))
+                .unwrap_or(false);
+            if is_cancelled {
+                drop(file);
+                let _ = delete_file_if_enabled(&filename, None, None);
+                emit_log("");
+                return Ok("cancelled".to_string());
+            }
+            let is_paused = app
+                .state()
+                .paused_reqwest_downloads
+                .lock()
+                .map(|s| s.contains(orig_gid))
+                .unwrap_or(false);
+            if is_paused {
+                drop(file);
+                let progress = if total > 0 {
+                    ((downloaded as f64 / total as f64) * 100.0).round() as i32
+                } else {
+                    0
+                };
+                let size_str = if total > 0 {
+                    format!(
+                        "{} / {}",
+                        crate::util::format_bytes(downloaded),
+                        crate::util::format_bytes(total)
+                    )
+                } else {
+                    crate::util::format_bytes(downloaded)
+                };
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as i64;
+                let _ = crate::db::upsert_download(
+                    app.clone(),
+                    crate::state::DownloadRecord {
+                        gid: orig_gid.clone(),
+                        filename: filename.clone(),
+                        url: url.clone(),
+                        size: size_str,
+                        status: "paused".to_string(),
+                        progress,
+                        added_at: now_ms,
+                        path: Some(path_str.clone()),
+                        connections: Some(1),
+                        source: Some("reqwest".to_string()),
+                        ytdlp_token: None,
+                        proxy: None,
+                        size_bytes: if total > 0 { Some(total) } else { None },
+                    },
+                );
+                emit_log("");
+                emit_progress("paused", downloaded, total, 0, None);
+                return Ok("paused".to_string());
+            }
+        }
+        let chunk = chunk.map_err(|e| {
+            let msg = format!("Download stream error: {}", e);
+            emit_log("");
+            emit_progress("error", downloaded, total, 0, Some(&msg));
+            msg
+        })?;
+        std::io::Write::write_all(&mut file, &chunk).map_err(|e| {
+            let msg = format!("Write error: {}", e);
+            emit_log("");
+            emit_progress("error", downloaded, total, 0, Some(&msg));
+            msg
+        })?;
         downloaded += chunk.len() as u64;
+        // Enforce live global download speed limit for HTTP fallback transfers.
+        let limit_bps = app
+            .state()
+            .proxy_settings
+            .lock()
+            .map(|s| s.global_max_download_speed() as u64 * 1024)
+            .unwrap_or(0);
+        if limit_bps > 0 {
+            rate_window_bytes += chunk.len() as u64;
+            let expected = std::time::Duration::from_secs_f64(rate_window_bytes as f64 / limit_bps as f64);
+            let win_elapsed = rate_window_start.elapsed();
+            if expected > win_elapsed {
+                tokio::time::sleep(expected - win_elapsed).await;
+            }
+            if rate_window_start.elapsed() >= std::time::Duration::from_secs(1) {
+                rate_window_start = std::time::Instant::now();
+                rate_window_bytes = 0;
+            }
+        } else {
+            rate_window_start = std::time::Instant::now();
+            rate_window_bytes = 0;
+        }
+        let elapsed = last_emit.elapsed();
+        if elapsed >= std::time::Duration::from_millis(350) {
+            let secs = elapsed.as_secs_f64().max(0.05);
+            let speed = ((downloaded.saturating_sub(last_bytes)) as f64 / secs) as u64;
+            last_emit = std::time::Instant::now();
+            last_bytes = downloaded;
+            emit_progress("active", downloaded, total, speed, None);
+            if total > 0 {
+                let pct = ((downloaded as f64 / total as f64) * 100.0).min(100.0) as u32;
+                emit_log(&format!("Downloading via HTTP ({pct}%)..."));
+            } else {
+                emit_log(&format!("Downloading via HTTP ({})...", crate::util::format_bytes(downloaded)));
+            }
+        }
     }
+    emit_log("");
 
-    println!("[reqwest] Downloaded {} bytes â†’ {}", downloaded, file_path.display());
+    println!("[reqwest] Downloaded {} bytes -> {}", downloaded, file_path.display());
 
-    // Persist to DB as completed
+    // Persist to DB as completed, reusing the failed aria2 gid when available
+    // so the row updates in-place instead of creating a duplicate card.
+    let effective_gid = gid.clone().unwrap_or_else(|| format!("reqwest-{}", uuid::Uuid::new_v4()));
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
     let record = crate::state::DownloadRecord {
-        gid: format!("reqwest-{}", uuid::Uuid::new_v4()),
-        filename,
-        url,
+        gid: effective_gid.clone(),
+        filename: filename.clone(),
+        url: url.clone(),
         size: crate::util::format_bytes(downloaded),
         status: "complete".to_string(),
         progress: 100,
         added_at: now_ms,
-        path: Some(file_path.to_string_lossy().to_string()),
+        path: Some(path_str.clone()),
         connections: None,
         source: Some("reqwest".to_string()),
         ytdlp_token: None,
         proxy: None,
-            size_bytes: None,
+        size_bytes: Some(downloaded),
     };
-    let _ = crate::db::upsert_download(app, record);
+    let _ = crate::db::upsert_download(app.clone(), record);
+    // If this reqwest download replaced a failed aria2 gid, evict the stale
+    // error entry from aria2's stopped queue so the next poll doesn't shadow
+    // our completed DB record.
+    if let Ok(client) = Aria2Client::new() {
+        let _ = client.remove_download_result(&effective_gid).await;
+    }
+    if let Ok(mut set) = app.state().active_reqwest_downloads.lock() {
+        set.remove(&effective_gid);
+        if let Some(ref g) = gid {
+            set.remove(g);
+        }
+    }
+    emit_progress("complete", downloaded, downloaded, 0, None);
 
     Ok(downloaded.to_string())
 }
@@ -1842,5 +3057,52 @@ mod header_list_tests {
         let mut h: HashMap<String, String> = HashMap::new();
         h.insert("User-Agent".into(), "X/1".into());
         assert_eq!(build_header_list(&h), vec!["User-Agent: X/1".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod torrent_detection_tests {
+    use super::{extract_cd_torrent_filename, is_torrent_url_or_name, should_probe_for_torrent};
+
+    #[test]
+    fn detects_torrent_by_url_or_filename() {
+        assert!(is_torrent_url_or_name("https://example.com/ubuntu.torrent", None));
+        assert!(is_torrent_url_or_name("https://example.com/ubuntu.TORRENT?dl=1#top", None));
+        assert!(is_torrent_url_or_name(
+            "https://archlinux.org/releng/releases/2026.12.01/torrent/",
+            Some("archlinux-2026.12.01-x86_64.iso.torrent"),
+        ));
+        assert!(!is_torrent_url_or_name(
+            "https://archlinux.org/releng/releases/2026.12.01/archlinux-2026.12.01-x86_64.iso",
+            Some("archlinux-2026.12.01-x86_64.iso"),
+        ));
+    }
+
+    #[test]
+    fn probes_archlinux_style_torrent_urls_only() {
+        assert!(should_probe_for_torrent(
+            "https://archlinux.org/releng/releases/2026.12.01/torrent/",
+            None,
+        ));
+        assert!(!should_probe_for_torrent(
+            "https://example.com/archive.zip",
+            Some("archive.zip"),
+        ));
+    }
+
+    #[test]
+    fn extracts_content_disposition_torrent_filenames() {
+        assert_eq!(
+            extract_cd_torrent_filename("attachment; filename=archlinux-2026.12.01-x86_64.iso.torrent").as_deref(),
+            Some("archlinux-2026.12.01-x86_64.iso.torrent"),
+        );
+        assert_eq!(
+            extract_cd_torrent_filename("attachment; filename=\"ubuntu-24.04.torrent\"").as_deref(),
+            Some("ubuntu-24.04.torrent"),
+        );
+        assert_eq!(
+            extract_cd_torrent_filename("attachment; filename*=UTF-8''my%20file.torrent").as_deref(),
+            Some("my file.torrent"),
+        );
     }
 }

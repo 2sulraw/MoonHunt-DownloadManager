@@ -74,6 +74,8 @@ pub struct ProxySettings {
     #[serde(default)]
     pub disable_hardware_acceleration: bool,
     #[serde(default)]
+    pub performance_mode: bool,
+    #[serde(default)]
     pub torrent_download_location: Option<String>,
     #[serde(default)]
     pub torrent_max_connections: Option<u32>,
@@ -148,6 +150,7 @@ impl Default for ProxySettings {
             retry_wait: 3,
             debug_logging: false,
             disable_hardware_acceleration: false,
+            performance_mode: false,
             torrent_download_location: None,
             torrent_max_connections: None,
             torrent_dht_enabled: None,

@@ -308,7 +308,7 @@ pub fn apply(ctx: &egui::Context, mode: Mode) {
     sc.foreground_color = true;
     sc.floating_width = 4.0;
     sc.bar_width = 10.0;
-    sc.floating_allocated_width = 4.0;
+    sc.floating_allocated_width = 0.0;
     sc.bar_inner_margin = 0.0;
     sc.bar_outer_margin = 0.0;
     sc.dormant_handle_opacity = 1.0;
@@ -342,19 +342,16 @@ fn visuals_for(p: &crate::ui::tokens::Palette, mode: Mode) -> Visuals {
     // egui picks the handle color from `widgets.{active,hovered,inactive}
     // .fg_stroke` (foreground_color=true); no native widgets are used, so
     // repointing them is safe and keeps the thumb accent-colored on hover.
-    let thumb = if p.is_light {
-        egui::Color32::from_rgba_unmultiplied(20, 24, 34, 64)
-    } else {
-        p.accent
-    };
+    // Keep TextEdit text/placeholder colors neutral (`p.text` / `p.text_dim`)
+    // instead of orange accent.
     v.widgets.noninteractive.bg_fill = p.bg_card;
-    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, thumb);
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, p.text_dim);
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, p.border);
     v.widgets.inactive.bg_fill = p.bg_card_inset;
-    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, thumb);
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, p.text);
     v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, p.border);
     v.widgets.hovered.bg_fill = p.hover_veil;
-    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, thumb);
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, p.text);
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, p.border_strong);
 
     // Controls: soft corners everywhere, accent on interaction.
@@ -368,7 +365,7 @@ fn visuals_for(p: &crate::ui::tokens::Palette, mode: Mode) -> Visuals {
         w.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
     }
     v.widgets.active.bg_fill = p.hover_veil;
-    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, thumb);
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, p.text);
 
     v.selection.bg_fill = p.accent.linear_multiply(0.35);
     v.selection.stroke = egui::Stroke::new(1.0, p.accent);

@@ -61,6 +61,11 @@ pub struct ToolsUi {
     dirty_ejs: bool,
     dirty_runtimes: bool,
     dirty_mergers: bool,
+    /// True once each async check has returned at least one response.
+    yt_checked: bool,
+    ejs_checked: bool,
+    runtimes_checked: bool,
+    mergers_checked: bool,
 
     // Helper binaries.
     yt_exists: bool,
@@ -86,6 +91,64 @@ pub struct ToolsUi {
     merger_percent: u32,
     selecting_merger: bool,
     removing_merger: String,
+}
+
+impl ToolsUi {
+    /// Ensure tool installation/configuration probes have been dispatched.
+    pub fn ensure_loaded(&mut self, ctx: &Ctx) {
+        if !self.loaded {
+            self.loaded = true;
+            self.dirty_yt = true;
+            self.dirty_ejs = true;
+            self.dirty_runtimes = true;
+            self.dirty_mergers = true;
+        }
+        if self.dirty_yt {
+            self.dirty_yt = false;
+            load_yt_state(ctx);
+        }
+        if self.dirty_ejs {
+            self.dirty_ejs = false;
+            load_ejs_state(ctx);
+        }
+        if self.dirty_runtimes {
+            self.dirty_runtimes = false;
+            load_runtimes(ctx);
+        }
+        if self.dirty_mergers {
+            self.dirty_mergers = false;
+            load_mergers(ctx);
+        }
+    }
+
+    /// True once all four dependency probes (yt-dlp, EJS, JS runtime, merger)
+    /// have returned at least one result.
+    pub fn check_ready(&self) -> bool {
+        self.yt_checked && self.ejs_checked && self.runtimes_checked && self.mergers_checked
+    }
+
+    /// Human-readable names of required YouTube download tools that are either
+    /// not installed or not configured/selected yet.
+    pub fn missing_youtube_deps(&self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if !self.yt_exists {
+            missing.push("yt-dlp");
+        }
+        if !self.ejs_exists {
+            missing.push("EJS");
+        }
+        let has_runtime = self.system_node.as_ref().is_some_and(|n| n.selected)
+            || self.runtimes.iter().any(|r| r.installed && r.selected);
+        if !has_runtime {
+            missing.push("JS Runtime");
+        }
+        let has_merger = self.system_ffmpeg.as_ref().is_some_and(|f| f.selected)
+            || self.mergers.iter().any(|m| m.installed && m.selected);
+        if !has_merger {
+            missing.push("FFmpeg");
+        }
+        missing
+    }
 }
 
 #[derive(Clone)]
@@ -311,10 +374,10 @@ enum Actions {
 }
 
 fn btn_width(ui: &Ui, b: &BtnSpec) -> f32 {
-    // `.tool-btn`: border 1px + padding 0 11px, gap 6px, icon 15px.
-    let tw = text_width(ui, &b.label, bold(11.0));
-    let iw = if b.icon.is_empty() { 0.0 } else { 15.0 + 6.0 };
-    2.0 + 11.0 + iw + tw + 11.0
+    // `.tool-btn`: border 1px + padding 0 12px, gap 6px, icon 14px.
+    let tw = text_width(ui, &b.label, bold(11.5));
+    let iw = if b.icon.is_empty() { 0.0 } else { 14.0 + if b.label.is_empty() { 0.0 } else { 6.0 } };
+    2.0 + 12.0 + iw + tw + 12.0
 }
 
 fn active_label_width(ui: &Ui, lang: &str) -> f32 {
@@ -351,47 +414,56 @@ fn actions_width(ui: &Ui, actions: &Actions, lang: &str) -> f32 {
 fn paint_btn(ui: &mut Ui, rect: Rect, b: &BtnSpec, p: &Palette, id: egui::Id) -> bool {
     let resp = ui.interact(rect, id, Sense::click());
     let hovered = b.enabled && resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let painter = ui.painter();
     match b.kind {
         BtnKind::Primary => {
             let fill = if hovered {
-                mk::blend(p.accent, Color32::WHITE, 0.08)
+                mk::blend(p.accent, Color32::WHITE, 0.12)
             } else {
                 p.accent
             };
-            painter.rect_filled(rect, CornerRadius::same(9), dim(fill, b.enabled));
+            painter.rect_filled(rect, CornerRadius::same(8), dim(fill, b.enabled));
         }
         BtnKind::Secondary => {
             let fill = if hovered {
-                white_alpha(20)
+                white_alpha(18)
             } else {
-                p.hover_veil
+                p.bg_surface
             };
-            painter.rect_filled(rect, CornerRadius::same(9), dim(fill, b.enabled));
+            painter.rect_filled(rect, CornerRadius::same(8), dim(fill, b.enabled));
             painter.rect_stroke(
                 rect,
-                CornerRadius::same(9),
-                Stroke::new(1.0, dim(p.border_strong, b.enabled)),
+                CornerRadius::same(8),
+                Stroke::new(
+                    1.0,
+                    dim(if hovered { p.border_strong } else { p.border }, b.enabled),
+                ),
                 StrokeKind::Inside,
             );
         }
         BtnKind::Danger => {
-            let a = if hovered { 41 } else { 26 };
+            let a = if hovered { 38 } else { 18 };
             painter.rect_filled(
                 rect,
-                CornerRadius::same(9),
+                CornerRadius::same(8),
                 dim(with_alpha(p.status_error, a), b.enabled),
             );
             painter.rect_stroke(
                 rect,
-                CornerRadius::same(9),
-                Stroke::new(1.0, dim(with_alpha(p.status_error, 41), b.enabled)),
+                CornerRadius::same(8),
+                Stroke::new(
+                    1.0,
+                    dim(with_alpha(p.status_error, if hovered { 72 } else { 42 }), b.enabled),
+                ),
                 StrokeKind::Inside,
             );
         }
     }
     let color = match b.kind {
-        BtnKind::Primary => Color32::from_rgb(0x07, 0x12, 0x1d),
+        BtnKind::Primary => Color32::from_rgb(0x10, 0x11, 0x15),
         BtnKind::Secondary => {
             if hovered {
                 p.text
@@ -402,20 +474,23 @@ fn paint_btn(ui: &mut Ui, rect: Rect, b: &BtnSpec, p: &Palette, id: egui::Id) ->
         BtnKind::Danger => p.status_error,
     };
     let color = dim(color, b.enabled);
-    let font = bold(11.0);
+    let font = bold(11.5);
     let tw = text_width(ui, &b.label, font.clone());
-    let iw = if b.icon.is_empty() { 0.0 } else { 15.0 + 6.0 };
+    let gap = if b.label.is_empty() { 0.0 } else { 6.0 };
+    let iw = if b.icon.is_empty() { 0.0 } else { 14.0 + gap };
     let content = iw + tw;
     let mut x = rect.center().x - content / 2.0;
     if !b.icon.is_empty() {
         if b.spin {
-            spinning_icon(ui, pos2(x + 7.5, rect.center().y), b.icon, 15.0, color);
+            spinning_icon(ui, pos2(x + 7.0, rect.center().y), b.icon, 14.0, color);
         } else {
-            mi::paint_centered(ui.painter(), pos2(x + 7.5, rect.center().y), b.icon, 15.0, color);
+            mi::paint_centered(ui.painter(), pos2(x + 7.0, rect.center().y), b.icon, 14.0, color);
         }
-        x += 15.0 + 6.0;
+        x += 14.0 + gap;
     }
-    draw_text(ui, pos2(x, rect.center().y), Align2::LEFT_CENTER, &b.label, font, color);
+    if !b.label.is_empty() {
+        draw_text(ui, pos2(x, rect.center().y), Align2::LEFT_CENTER, &b.label, font, color);
+    }
     b.enabled && resp.clicked()
 }
 
@@ -587,30 +662,28 @@ struct ItemSpec<'a> {
 
 fn draw_item(ui: &mut Ui, spec: &ItemSpec, p: &Palette, w: f32, lang: &str) -> Option<Act> {
     let loc_h = match &spec.location {
-        Some(l) if l.open.is_some() => 38.0,
+        Some(l) if l.open.is_some() => 34.0,
         Some(_) => 28.0,
         None => 0.0,
     };
-    // 12px padding + 1px border on both sides; the first flex row is 42px
-    // tall unless the location block makes the main column taller.
-    let main_h = if loc_h > 0.0 { 50.0 + loc_h } else { 42.0 };
-    let h = 26.0 + main_h + if spec.installing { 17.0 } else { 0.0 };
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    // 14px vertical padding + symmetric 16px horizontal inset inside parent card.
+    let main_h = if loc_h > 0.0 { 48.0 + loc_h } else { 42.0 };
+    let h = 28.0 + main_h + if spec.installing { 18.0 } else { 0.0 };
+    let (outer, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let rect = outer.shrink2(vec2(16.0, 0.0));
     let hovered = ui.rect_contains_pointer(rect);
 
     let bg = if spec.active {
-        // `.runtime-item.tool-item-active`: green .09→.02 flattened.
-        with_alpha(p.status_complete, 14)
+        // `.runtime-item.tool-item-active`: subtle emerald wash.
+        with_alpha(p.status_complete, 15)
     } else if hovered {
-        // `.tool-item:hover`: white .04→.012 flattened.
-        with_alpha(Color32::WHITE, 7)
+        with_alpha(Color32::WHITE, 8)
     } else {
-        // `.tool-item`: white .025→.008 flattened.
         with_alpha(Color32::WHITE, 4)
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(14), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
     let border = if spec.active {
-        with_alpha(p.status_complete, 61)
+        with_alpha(p.status_complete, 68)
     } else if hovered {
         p.border_strong
     } else {
@@ -618,12 +691,12 @@ fn draw_item(ui: &mut Ui, spec: &ItemSpec, p: &Palette, w: f32, lang: &str) -> O
     };
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(14),
+        CornerRadius::same(12),
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
 
-    let content = Rect::from_min_max(rect.min + vec2(13.0, 13.0), rect.max - vec2(13.0, 13.0));
+    let content = Rect::from_min_max(rect.min + vec2(14.0, 14.0), rect.max - vec2(14.0, 14.0));
     let icon_rect = Rect::from_min_size(content.min, vec2(42.0, 42.0));
     paint_icon_box(
         ui,
@@ -636,15 +709,15 @@ fn draw_item(ui: &mut Ui, spec: &ItemSpec, p: &Palette, w: f32, lang: &str) -> O
     );
 
     let aw = actions_width(ui, &spec.actions, lang);
-    let main_w = (content.width() - 42.0 - 12.0 - aw - 12.0).max(0.0);
-    let main = Rect::from_min_size(pos2(icon_rect.max.x + 12.0, content.min.y), vec2(main_w, main_h));
+    let main_w = (content.width() - 42.0 - 14.0 - aw - 14.0).max(0.0);
+    let main = Rect::from_min_size(pos2(icon_rect.max.x + 14.0, content.min.y), vec2(main_w, main_h));
 
     // `.tool-item-title` (name + status pill, 22px row).
     let name_font = bold(13.5);
     let name_w = text_width(ui, spec.name, name_font.clone());
     draw_text(
         ui,
-        pos2(main.min.x, content.min.y + 11.5),
+        pos2(main.min.x, content.min.y + 11.0),
         Align2::LEFT_CENTER,
         spec.name,
         name_font,
@@ -660,20 +733,20 @@ fn draw_item(ui: &mut Ui, spec: &ItemSpec, p: &Palette, w: f32, lang: &str) -> O
         p,
     );
 
-    // `.tool-item-desc`: margin-top 4px, 11px/1.4.
+    // `.tool-item-desc`: margin-top 4px, 11.5px.
     draw_text(
         ui,
-        pos2(main.min.x, content.min.y + 27.0),
+        pos2(main.min.x, content.min.y + 26.0),
         Align2::LEFT_TOP,
         spec.desc,
-        regular(11.0),
+        regular(11.5),
         p.text_dim,
     );
 
     let mut clicked = None;
     if let Some(loc) = &spec.location {
-        let lr = Rect::from_min_size(pos2(main.min.x, content.min.y + 50.0), vec2(main_w, loc_h));
-        ui.painter().rect_filled(lr, CornerRadius::same(8), p.hover_veil);
+        let lr = Rect::from_min_size(pos2(main.min.x, content.min.y + 48.0), vec2(main_w, loc_h));
+        ui.painter().rect_filled(lr, CornerRadius::same(8), p.bg_surface);
         ui.painter().rect_stroke(
             lr,
             CornerRadius::same(8),
@@ -682,22 +755,23 @@ fn draw_item(ui: &mut Ui, spec: &ItemSpec, p: &Palette, w: f32, lang: &str) -> O
         );
         mi::paint_centered(
             ui.painter(),
-            pos2(lr.min.x + 8.0 + 7.0, lr.center().y),
+            pos2(lr.min.x + 10.0 + 7.0, lr.center().y),
             "folder",
             14.0,
             p.text_dim,
         );
         let path_font = mono(10.0);
-        let text_x = lr.min.x + 8.0 + 14.0 + 7.0;
-        let mut text_right = lr.max.x - 8.0;
+        let text_x = lr.min.x + 10.0 + 14.0 + 7.0;
+        let mut text_right = lr.max.x - 10.0;
         if loc.open.is_some() {
             text_right -= 24.0 + 7.0;
             let or = Rect::from_min_size(
-                pos2(lr.max.x - 8.0 - 24.0, lr.center().y - 12.0),
+                pos2(lr.max.x - 6.0 - 24.0, lr.center().y - 12.0),
                 vec2(24.0, 24.0),
             );
             let resp = ui.interact(or, ui.scope_id().with(("tools-loc-open", spec.key)), Sense::click());
             if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 ui.painter().rect_filled(
                     or,
                     CornerRadius::same(6),
@@ -726,19 +800,19 @@ fn draw_item(ui: &mut Ui, spec: &ItemSpec, p: &Palette, w: f32, lang: &str) -> O
         );
     }
 
-    // `.tool-actions` sits at the top of the row (flex-start) and is 32px
-    // tall, so smaller leading labels are centred inside it.
+    // `.tool-actions` centred vertically against the 42px title/icon band.
     let actions_left = content.max.x - aw;
+    let action_y = content.min.y + 5.0;
     match &spec.actions {
         Actions::Row { active, btns } => {
             let mut x = actions_left;
             if *active {
-                paint_active_label(ui, x, content.min.y + 2.0, p, lang);
+                paint_active_label(ui, x, action_y + 2.0, p, lang);
                 x += active_label_width(ui, lang) + if btns.is_empty() { 0.0 } else { 8.0 };
             }
             for b in btns {
                 let bw = btn_width(ui, b);
-                let br = Rect::from_min_size(pos2(x, content.min.y), vec2(bw, 32.0));
+                let br = Rect::from_min_size(pos2(x, action_y), vec2(bw, 32.0));
                 let id = ui
                     .scope_id()
                     .with(("tools-btn", spec.key, b.label.as_str()));
@@ -751,21 +825,21 @@ fn draw_item(ui: &mut Ui, spec: &ItemSpec, p: &Palette, w: f32, lang: &str) -> O
         Actions::Install { text, cancel } => {
             spinning_icon(
                 ui,
-                pos2(actions_left + 2.0 + 7.5, content.min.y + 16.0),
+                pos2(actions_left + 2.0 + 7.5, action_y + 16.0),
                 "downloading",
                 15.0,
                 p.accent_strong,
             );
             draw_text(
                 ui,
-                pos2(actions_left + 2.0 + 15.0 + 6.0, content.min.y + 16.0),
+                pos2(actions_left + 2.0 + 15.0 + 6.0, action_y + 16.0),
                 Align2::LEFT_CENTER,
                 text,
                 bold(11.5),
                 p.accent_strong,
             );
             let cr = Rect::from_min_size(
-                pos2(content.max.x - 32.0, content.min.y),
+                pos2(content.max.x - 32.0, action_y),
                 vec2(32.0, 32.0),
             );
             let b = BtnSpec {
@@ -877,8 +951,8 @@ fn card_header(
     summary_text: &str,
     p: &Palette,
 ) -> bool {
-    let rect = layout_row(ui, w, 67.0);
-    let content = Rect::from_min_size(rect.min, vec2(w, 66.0));
+    let rect = layout_row(ui, w, 72.0);
+    let content = Rect::from_min_size(rect.min, vec2(w, 71.0));
 
     // ::before radial glow, clipped to the header.
     radial_glow(
@@ -891,35 +965,33 @@ fn card_header(
     // border-bottom: 1px solid var(--border)
     hline(
         ui,
-        Rect::from_min_size(pos2(rect.min.x, rect.min.y + 66.0), vec2(w, 1.0)),
+        Rect::from_min_size(pos2(rect.min.x, rect.min.y + 71.0), vec2(w, 1.0)),
         p.border,
     );
 
-    let icon_rect = Rect::from_min_size(pos2(rect.min.x + 16.0, rect.min.y + 16.0), vec2(38.0, 38.0));
+    let icon_rect = Rect::from_min_size(pos2(rect.min.x + 16.0, rect.min.y + 17.0), vec2(38.0, 38.0));
     super::grad135(
         ui,
         icon_rect,
-        12,
+        11,
         mk::blend(p.bg_card, p.accent, 0.18),
         mk::blend(p.bg_card, p.accent, 0.05),
     );
     ui.painter().rect_stroke(
         icon_rect,
-        CornerRadius::same(12),
+        CornerRadius::same(11),
         Stroke::new(1.0, mk::blend(p.bg_card, p.accent, 0.16)),
         StrokeKind::Inside,
     );
     mi::paint_centered(ui.painter(), icon_rect.center(), icon, 20.0, p.accent_strong);
 
-    // `.nd-title` 14px/1.2 + 2px + `.nd-subtitle` 11px, the pair centred on
-    // the 38px icon row (same technique as the downloader card header).
     let title_font = bold(14.0);
-    let sub_font = regular(11.0);
+    let sub_font = regular(11.5);
     let title_h = ui.fonts_mut(|f| f.row_height(&title_font)).max(16.8);
     let sub_h = ui.fonts_mut(|f| f.row_height(&sub_font)).max(15.0);
-    let block_h = title_h + 2.0 + sub_h;
-    let top = rect.min.y + 16.0 + (38.0 - block_h) * 0.5;
-    let tx = icon_rect.max.x + 12.0;
+    let block_h = title_h + 3.0 + sub_h;
+    let top = rect.min.y + 17.0 + (38.0 - block_h) * 0.5;
+    let tx = icon_rect.max.x + 14.0;
     draw_text(
         ui,
         pos2(tx, top + title_h / 2.0),
@@ -930,7 +1002,7 @@ fn card_header(
     );
     draw_text(
         ui,
-        pos2(tx, top + title_h + 2.0 + sub_h / 2.0),
+        pos2(tx, top + title_h + 3.0 + sub_h / 2.0),
         Align2::LEFT_CENTER,
         subtitle,
         sub_font,
@@ -941,7 +1013,7 @@ fn card_header(
         ui,
         key,
         rect.min.x + w - 16.0,
-        rect.min.y + 19.0,
+        rect.min.y + 20.0,
         kind,
         summary_icon,
         summary_text,
@@ -950,8 +1022,9 @@ fn card_header(
 }
 
 fn section_label(ui: &mut Ui, w: f32, text: &str, p: &Palette) {
-    // padding: 6px 2px 0; 10px/1.4 label with a 10px gap to the fade line.
-    let rect = layout_row(ui, w, 20.0);
+    // Symmetric 16px horizontal inset to align with inner tool cards.
+    let outer = layout_row(ui, w, 22.0);
+    let rect = outer.shrink2(vec2(16.0, 0.0));
     let tw = draw_text_spaced(
         ui,
         pos2(rect.min.x + 2.0, rect.min.y + 6.0),
@@ -984,42 +1057,18 @@ fn runtime_icon(id: &str) -> &'static str {
 
 /// The three `.tools-card` sections, in template order.
 pub fn cards(state: &mut UiState, ctx: &Ctx, ui: &mut egui::Ui, w: f32) {
-    {
-        let t = &mut state.media.tools;
-        if !t.loaded {
-            t.loaded = true;
-            t.dirty_yt = true;
-            t.dirty_ejs = true;
-            t.dirty_runtimes = true;
-            t.dirty_mergers = true;
-        }
-        // One concurrent pass, like Vue's `Promise.allSettled` on activation.
-        if t.dirty_yt {
-            t.dirty_yt = false;
-            load_yt_state(ctx);
-        }
-        if t.dirty_ejs {
-            t.dirty_ejs = false;
-            load_ejs_state(ctx);
-        }
-        if t.dirty_runtimes {
-            t.dirty_runtimes = false;
-            load_runtimes(ctx);
-        }
-        if t.dirty_mergers {
-            t.dirty_mergers = false;
-            load_mergers(ctx);
-        }
-    }
+    state.media.tools.ensure_loaded(ctx);
 
     let act = helper_card(&state.media.tools, ui, w, &state.settings.language);
     if let Some(a) = act {
         perform(state, ctx, a);
     }
+    ui.add_space(18.0);
     let act = runtimes_card(&state.media.tools, ui, w, &state.settings.language);
     if let Some(a) = act {
         perform(state, ctx, a);
     }
+    ui.add_space(18.0);
     let act = mergers_card(&state.media.tools, ui, w, &state.settings.language);
     if let Some(a) = act {
         perform(state, ctx, a);
@@ -1050,8 +1099,8 @@ fn helper_card(t: &ToolsUi, ui: &mut Ui, w: f32, lang: &str) -> Option<Act> {
                 act = Some(Act::OpenBinFolder);
             }
 
-            ui.add_space(12.0);
-            let iw = w - 2.0 - 24.0;
+            ui.add_space(16.0);
+            let iw = w - 2.0;
 
             let yt_actions = if t.installing_yt {
                 Actions::Install {
@@ -1126,7 +1175,7 @@ fn helper_card(t: &ToolsUi, ui: &mut Ui, w: f32, lang: &str) -> Option<Act> {
                 act = Some(a);
             }
 
-            ui.add_space(10.0);
+            ui.add_space(12.0);
 
             let ejs_actions = if t.installing_ejs {
                 Actions::Install {
@@ -1199,7 +1248,7 @@ fn helper_card(t: &ToolsUi, ui: &mut Ui, w: f32, lang: &str) -> Option<Act> {
                 act = Some(a);
             }
 
-            ui.add_space(12.0);
+            ui.add_space(16.0);
         });
     act
 }
@@ -1238,8 +1287,8 @@ fn runtimes_card(t: &ToolsUi, ui: &mut Ui, w: f32, lang: &str) -> Option<Act> {
                 act = Some(Act::OpenBinFolder);
             }
 
-            ui.add_space(12.0);
-            let iw = w - 2.0 - 24.0;
+            ui.add_space(16.0);
+            let iw = w - 2.0;
 
             // `.system-tool-item` — System Node.js.
             let node_actions = match &t.system_node {
@@ -1264,7 +1313,7 @@ fn runtimes_card(t: &ToolsUi, ui: &mut Ui, w: f32, lang: &str) -> Option<Act> {
                 },
             };
             let node = ItemSpec {
-                key: "node",
+                key: "system-node",
                 icon: "memory",
                 icon_color: Color32::from_rgb(0x9f, 0xb8, 0xff),
                 icon_tint: Color32::from_rgb(0x9f, 0xb8, 0xff),
@@ -1304,7 +1353,7 @@ fn runtimes_card(t: &ToolsUi, ui: &mut Ui, w: f32, lang: &str) -> Option<Act> {
                 act = Some(a);
             }
 
-            ui.add_space(10.0);
+            ui.add_space(14.0);
             section_label(ui, iw, &crate::i18n::t(lang, "Runtime options").to_uppercase(), &p);
             if !t.runtimes.is_empty() {
                 ui.add_space(10.0);
@@ -1411,11 +1460,11 @@ fn runtimes_card(t: &ToolsUi, ui: &mut Ui, w: f32, lang: &str) -> Option<Act> {
                     act = Some(a);
                 }
                 if idx + 1 < t.runtimes.len() {
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                 }
             }
 
-            ui.add_space(12.0);
+            ui.add_space(16.0);
         });
     act
 }
@@ -1454,8 +1503,8 @@ fn mergers_card(t: &ToolsUi, ui: &mut Ui, w: f32, lang: &str) -> Option<Act> {
                 act = Some(Act::OpenBinFolder);
             }
 
-            ui.add_space(12.0);
-            let iw = w - 2.0 - 24.0;
+            ui.add_space(16.0);
+            let iw = w - 2.0;
 
             // `.system-tool-item` — System FFmpeg.
             let ff_actions = match &t.system_ffmpeg {
@@ -1480,7 +1529,7 @@ fn mergers_card(t: &ToolsUi, ui: &mut Ui, w: f32, lang: &str) -> Option<Act> {
                 },
             };
             let ff = ItemSpec {
-                key: "ffmpeg",
+                key: "system-ffmpeg",
                 icon: "memory",
                 icon_color: Color32::from_rgb(0x9f, 0xb8, 0xff),
                 icon_tint: Color32::from_rgb(0x9f, 0xb8, 0xff),
@@ -1520,7 +1569,7 @@ fn mergers_card(t: &ToolsUi, ui: &mut Ui, w: f32, lang: &str) -> Option<Act> {
                 act = Some(a);
             }
 
-            ui.add_space(10.0);
+            ui.add_space(14.0);
             section_label(ui, iw, &crate::i18n::t(lang, "Merger options").to_uppercase(), &p);
             if !t.mergers.is_empty() {
                 ui.add_space(10.0);
@@ -1627,11 +1676,11 @@ fn mergers_card(t: &ToolsUi, ui: &mut Ui, w: f32, lang: &str) -> Option<Act> {
                     act = Some(a);
                 }
                 if idx + 1 < t.mergers.len() {
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                 }
             }
 
-            ui.add_space(12.0);
+            ui.add_space(16.0);
         });
     act
 }
@@ -1902,6 +1951,7 @@ pub fn apply_event(state: &mut UiState, name: &str, payload: &serde_json::Value)
     let data = || payload.get("data");
     match name {
         "media-tools-yt-state" => {
+            t.yt_checked = true;
             if payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                 if let Some(d) = data() {
                     t.yt_exists = d
@@ -1918,6 +1968,7 @@ pub fn apply_event(state: &mut UiState, name: &str, payload: &serde_json::Value)
             true
         }
         "media-tools-ejs-state" => {
+            t.ejs_checked = true;
             if payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                 if let Some(d) = data() {
                     t.ejs_exists = d
@@ -1934,6 +1985,7 @@ pub fn apply_event(state: &mut UiState, name: &str, payload: &serde_json::Value)
             true
         }
         "media-tools-runtimes" => {
+            t.runtimes_checked = true;
             if payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                 if let Some(d) = data() {
                     t.runtimes = d
@@ -1967,6 +2019,7 @@ pub fn apply_event(state: &mut UiState, name: &str, payload: &serde_json::Value)
             true
         }
         "media-tools-mergers" => {
+            t.mergers_checked = true;
             if payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                 if let Some(d) = data() {
                     t.mergers = d

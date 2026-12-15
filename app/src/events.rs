@@ -478,16 +478,43 @@ pub fn apply(state: &mut UiState, name: &str, payload: &serde_json::Value) {
                 }
             }
             state.record_speed_samples(&merged);
-            // Direct yt-dlp downloads never appear in aria2's snapshot; their
-            // live updates arrive on "download-progress". Keep running ones
-            // across polls so they don't blink out every second.
+            // Direct yt-dlp and reqwest-fallback downloads never appear in aria2's
+            // live snapshot; keep running ones across polls so they don't blink out.
+            // Never resurrect completed/handed-off aria2 torrent metadata GIDs.
             for prev in &state.downloads {
-                if prev.is_yt && prev.is_live() && !merged.iter().any(|d| d.gid == prev.gid) {
+                let is_reqwest_fallback_msg = !prev.is_torrent
+                    && state
+                        .live_logs
+                        .get(&prev.gid)
+                        .map(|m| m.contains("via HTTP"))
+                        .unwrap_or(false);
+                if (prev.is_yt || prev.gid.starts_with("reqwest-") || is_reqwest_fallback_msg)
+                    && prev.is_live()
+                    && !merged.iter().any(|d| d.gid == prev.gid)
+                {
                     merged.push(prev.clone());
                 }
             }
             state.downloads = merged;
             state.sort_downloads();
+            // Clear live logs once a download finishes, pauses, or is removed.
+            // Keep an active reqwest fallback message while status is temporarily Error.
+            let live_gids: std::collections::HashMap<&str, crate::state::Status> = state
+                .downloads
+                .iter()
+                .map(|d| (d.gid.as_str(), d.status))
+                .collect();
+            state.live_logs.retain(|gid, msg| match live_gids.get(gid.as_str()) {
+                Some(
+                    crate::state::Status::Active
+                    | crate::state::Status::Seeding
+                    | crate::state::Status::Waiting,
+                ) => true,
+                Some(crate::state::Status::Error) => {
+                    msg.contains("retrying via HTTP") || msg.contains("via HTTP")
+                }
+                _ => false,
+            });
             // `useDownloads.processAria2Items` → `seedFromLiveItems` /
             // `trackBytes` / `checkLimit` on every snapshot the poller pushes.
             state.limit_track(items);
@@ -504,6 +531,7 @@ pub fn apply(state: &mut UiState, name: &str, payload: &serde_json::Value) {
                 }
             }
             state.record_speed_samples(std::slice::from_ref(&vm));
+            let finished_gid = (!vm.is_live()).then(|| vm.gid.clone());
             if let Some(existing) = state.downloads.iter_mut().find(|d| d.gid == vm.gid) {
                 if vm.file_state.is_empty() {
                     vm.file_state = existing.file_state.clone();
@@ -515,6 +543,9 @@ pub fn apply(state: &mut UiState, name: &str, payload: &serde_json::Value) {
             } else {
                 state.downloads.push(vm);
             }
+            if let Some(gid) = finished_gid {
+                state.live_logs.remove(&gid);
+            }
             state.sort_downloads();
         }
 
@@ -522,6 +553,18 @@ pub fn apply(state: &mut UiState, name: &str, payload: &serde_json::Value) {
         "download-removed" => {
             let Some(gid) = payload.as_str() else { return };
             state.downloads.retain(|d| d.gid != gid);
+            state.live_logs.remove(gid);
+        }
+
+        // Per-gid mini live log ("Connecting to ...", "Downloading via HTTP...").
+        "download-live-log" => {
+            let Some(gid) = payload.get("gid").and_then(|v| v.as_str()) else { return };
+            let text = payload.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            if text.is_empty() {
+                state.live_logs.remove(gid);
+            } else {
+                state.live_logs.insert(gid.to_owned(), text.to_owned());
+            }
         }
 
         // `check_download_file_states` results (one batch of ≤50 completed
@@ -689,6 +732,44 @@ pub fn apply(state: &mut UiState, name: &str, payload: &serde_json::Value) {
                     .and_then(|v| v.as_str())
                     .unwrap_or(parse_failed)
                     .to_owned();
+            }
+        }
+
+        // Fetched .torrent from extension/HTTP URL → populate Torrent tab.
+        "nd-fetched-torrent" => {
+            if payload.get("not_torrent").and_then(|v| v.as_bool()) == Some(true) {
+                state.nd_torrent_tab = false;
+            } else if let Some(err) = payload.get("error").and_then(|v| v.as_str()) {
+                state.nd_torrent_tab = false;
+                state.toast(false, err);
+            } else if let Some(path) = payload.get("path").and_then(|v| v.as_str()) {
+                if !state.nd_torrents.iter().any(|t| t.path == path) {
+                    let files: Vec<(String, u64)> = payload
+                        .get("files")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|f| {
+                                    Some((
+                                        f.get("path").and_then(|v| v.as_str())?.to_owned(),
+                                        f.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_owned();
+                    let selected = vec![true; files.len()];
+                    state.nd_torrents.push(crate::state::NdTorrentFile {
+                        path: path.to_owned(),
+                        name,
+                        loading: false,
+                        files,
+                        selected,
+                        error: String::new(),
+                    });
+                    state.nd_torrent_tab = true;
+                }
             }
         }
 

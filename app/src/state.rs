@@ -27,6 +27,22 @@ pub enum DlEntry {
     },
 }
 
+/// Source filter for the Downloads page toolbar dropdown (`View All` / `GitHub` / `YouTube`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SourceFilter {
+    #[default]
+    All,
+    GitHub,
+    YouTube,
+}
+
+/// Kind of special card for right-click context menu & location modal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CardKind {
+    GitHub,
+    YouTube,
+}
+
 /// One `pendingGroupDownloads` row of the group Downloads sub-modal: a URL
 /// queued from the dialog and only turned into a real gid on confirm.
 #[derive(Clone, Debug)]
@@ -48,6 +64,7 @@ impl GroupPendingDl {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
     Active,
+    Seeding,
     Waiting,
     Paused,
     Error,
@@ -59,6 +76,7 @@ impl Status {
     pub fn parse(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "active" => Status::Active,
+            "seeding" => Status::Seeding,
             "waiting" => Status::Waiting,
             "paused" => Status::Paused,
             "error" => Status::Error,
@@ -75,6 +93,7 @@ impl Status {
     pub fn token(self) -> &'static str {
         match self {
             Status::Active => "active",
+            Status::Seeding => "seeding",
             Status::Waiting => "waiting",
             Status::Paused => "paused",
             Status::Error => "error",
@@ -86,6 +105,7 @@ impl Status {
     pub fn label(self) -> &'static str {
         match self {
             Status::Active => "Active",
+            Status::Seeding => "Seeding",
             Status::Waiting => "Waiting",
             Status::Paused => "Paused",
             Status::Error => "Error",
@@ -99,6 +119,7 @@ impl Status {
         let p = crate::ui::widgets::pal();
         match self {
             Status::Active => p.status_active,
+            Status::Seeding => egui::Color32::from_rgb(0xa7, 0x8b, 0xfa),
             Status::Waiting => p.status_waiting,
             Status::Paused => p.status_paused,
             Status::Error => p.status_error,
@@ -125,12 +146,16 @@ pub struct DownloadVm {
     pub size_text: String,
     /// Raw bytes/s (parsed from aria2, unformatted).
     pub speed: u64,
+    pub upload_speed: u64,
+    pub uploaded: u64,
     pub connections: Option<u32>,
+    pub leechers: Option<u32>,
     pub remaining_seconds: Option<u64>,
     pub error_message: String,
     pub error_code: String,
     /// Set when the download was handed off by yt-dlp (header token).
     pub is_yt: bool,
+    pub is_torrent: bool,
     pub progress: f32,
     /// Epoch ms the row was added (`added_at` in the DB); 0 for live aria2
     /// rows, which have no such field.
@@ -173,7 +198,14 @@ impl DownloadVm {
             .get("status")
             .and_then(|v| v.as_str())
             .unwrap_or("waiting");
-        let status = Status::parse(status_str);
+        let is_seeder = item
+            .get("seeder")
+            .and_then(|v| v.as_str().map(|s| s == "true").or_else(|| v.as_bool()))
+            .unwrap_or(false);
+        let status = match Status::parse(status_str) {
+            Status::Active if is_seeder => Status::Seeding,
+            s => s,
+        };
 
         let (error_message, error_code) = {
             let code = item.get("errorCode").and_then(|v| v.as_str()).unwrap_or("");
@@ -206,21 +238,31 @@ impl DownloadVm {
                     .map(str::to_owned)
             })
             .unwrap_or_default();
+        let bt_name = item
+            .get("bittorrent")
+            .and_then(|bt| bt.get("info"))
+            .and_then(|i| i.get("name"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let is_multi_bt = item
+            .get("bittorrent")
+            .and_then(|bt| bt.get("mode"))
+            .and_then(|m| m.as_str())
+            == Some("multi")
+            || files.map(|fs| fs.len() > 1).unwrap_or(false);
         let filename = explicit("filename").unwrap_or_else(|| {
-            if path.is_empty() {
-                item.get("bittorrent")
-                    .and_then(|bt| bt.get("info"))
-                    .and_then(|i| i.get("name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&gid)
-                    .to_string()
-            } else {
+            let raw = if let Some(name) = bt_name.filter(|_| is_multi_bt || path.is_empty()) {
+                name.to_string()
+            } else if !path.is_empty() {
                 std::path::Path::new(&path)
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or(&gid)
                     .to_string()
-            }
+            } else {
+                gid.clone()
+            };
+            raw.strip_prefix("[METADATA]").unwrap_or(&raw).to_string()
         });
 
         let url = explicit("url")
@@ -239,21 +281,48 @@ impl DownloadVm {
 
         let is_yt = contains_yt_header(item).unwrap_or(false);
 
-        // Terminal rows pinned at full progress, like the old UI did.
-        let progress = if status == Status::Error || status == Status::Complete {
+        // Terminal/seeding rows pinned at full progress.
+        let progress = if matches!(status, Status::Error | Status::Complete | Status::Seeding) {
             100.0
         } else {
             progress
         };
 
-        let connections = item
-            .get("connections")
+        let upload_speed = num_u64(item, "uploadSpeed");
+        let uploaded = num_u64(item, "uploadLength");
+
+        let url_lc = url.to_lowercase();
+        let is_torrent = item.get("bittorrent").is_some()
+            || item.get("infoHash").is_some()
+            || item.get("isTorrent").and_then(|v| v.as_bool()).unwrap_or(false)
+            || url_lc.starts_with("magnet:")
+            || url_lc.ends_with(".torrent")
+            || url_lc.contains("/torrent/");
+
+        let connections = if is_torrent {
+            item.get("connectedPeers")
+                .or_else(|| item.get("connections"))
+                .and_then(|v| {
+                    v.as_str()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .or_else(|| v.as_u64().map(|n| n as u32))
+                })
+        } else {
+            item.get("connections")
+                .and_then(|v| {
+                    v.as_str()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .or_else(|| v.as_u64().map(|n| n as u32))
+                })
+                .or_else(|| item.get("split").and_then(|v| v.as_str().and_then(|s| s.parse().ok())))
+        };
+        let leechers = item
+            .get("leechers")
             .and_then(|v| {
-                v.as_str()
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .or_else(|| v.as_u64().map(|n| n as u32))
-            })
-            .or_else(|| item.get("split").and_then(|v| v.as_str().and_then(|s| s.parse().ok())));
+                v.as_u64()
+                    .map(|n| n as u32)
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<u32>().ok()))
+            });
 
         let is_live = matches!(status, Status::Active | Status::Waiting);
         let remaining_seconds = if is_live && speed > 0 && total > completed {
@@ -272,11 +341,15 @@ impl DownloadVm {
             completed,
             size_text: explicit("size").unwrap_or_default(),
             speed,
+            upload_speed,
+            uploaded,
             connections,
+            leechers,
             remaining_seconds,
             error_message,
             error_code,
             is_yt,
+            is_torrent,
             progress,
             added_at: item
                 .get("addedAt")
@@ -291,12 +364,24 @@ impl DownloadVm {
     }
 
     pub fn is_live(&self) -> bool {
-        matches!(self.status, Status::Active | Status::Waiting)
+        matches!(self.status, Status::Active | Status::Seeding | Status::Waiting)
+    }
+
+    pub fn is_magnet(&self) -> bool {
+        self.is_torrent && self.url.trim_start().to_ascii_lowercase().starts_with("magnet:")
     }
 
     pub fn speed_display(&self) -> String {
-        if self.is_live() && self.speed > 0 {
+        if matches!(self.status, Status::Active | Status::Waiting) && self.speed > 0 {
             format!("{}/s", moonhunt_core::util::format_bytes(self.speed))
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn upload_speed_display(&self) -> String {
+        if self.status == Status::Seeding && self.upload_speed > 0 {
+            format!("{}/s", moonhunt_core::util::format_bytes(self.upload_speed))
         } else {
             String::new()
         }
@@ -646,6 +731,7 @@ pub struct UiState {
     pub nd_filename: String,
     pub nd_path: String,
     pub nd_connections: u32,
+    pub nd_connections_text: String,
     pub nd_focus_next: bool,
     /// Frames left to keep re-requesting the URL field's focus. The pointer-up
     /// of the click that opened the dialog lands a pass after the request and
@@ -793,6 +879,21 @@ pub struct UiState {
     pub view_compact: bool,
     /// Old `sortMenuOpen` — the hero toolbar's sort popup.
     pub sort_menu_open: bool,
+    /// Source-type filter dropdown in the Downloads toolbar (`View All` / `GitHub` / `YouTube`).
+    pub source_filter: SourceFilter,
+    pub source_menu_open: bool,
+    /// Right-click toggle on Clear History: when true, also deletes files from disk.
+    pub clear_delete_files: bool,
+    /// Right-click context menu for GitHub & YouTube cards.
+    pub card_cm_open: bool,
+    pub card_cm_kind: Option<CardKind>,
+    pub card_cm_id: Option<String>,
+    pub card_cm_pos: egui::Pos2,
+    /// Small modal to change a GitHub or YouTube card's download location.
+    pub card_loc_open: bool,
+    pub card_loc_kind: Option<CardKind>,
+    pub card_loc_id: Option<String>,
+    pub card_loc_input: String,
     /// Old `grabEnabled` — drag-reorder toggle.
     pub grab_enabled: bool,
     /// Card being dragged (`dragGid`) and the group it came out of.
@@ -899,6 +1000,8 @@ pub struct UiState {
     /// Addon screen (`AddonPage.vue`) — addon list + manager state.
     pub addon: crate::screens::addon::AddonUi,
     pub spotify: crate::screens::spotify::SpotifyUi,
+    /// Per-gid mini live log shown at the bottom-right of active/retrying cards.
+    pub live_logs: std::collections::HashMap<String, String>,
 }
 
 /// Wall clock in ms (local UTC epoch — matches JS Date.now() semantics).
@@ -1097,6 +1200,7 @@ impl Default for UiState {
             nd_path: String::new(),
             // The old dialog opened with `connections = ref(16)`.
             nd_connections: 16,
+            nd_connections_text: "16".to_owned(),
             nd_focus_next: false,
             nd_focus_frames: 0,
             nd_pasted: false,
@@ -1185,6 +1289,17 @@ impl Default for UiState {
             dm_was_open: false,
             view_compact: false,
             sort_menu_open: false,
+            source_filter: SourceFilter::All,
+            source_menu_open: false,
+            clear_delete_files: false,
+            card_cm_open: false,
+            card_cm_kind: None,
+            card_cm_id: None,
+            card_cm_pos: egui::Pos2::ZERO,
+            card_loc_open: false,
+            card_loc_kind: None,
+            card_loc_id: None,
+            card_loc_input: String::new(),
             grab_enabled: false,
             drag_gid: None,
             drag_from_group: None,
@@ -1208,6 +1323,7 @@ impl Default for UiState {
             g_create_dl_on: false,
             g_create_dl_value: 1,
             g_create_dl_unit: 1,
+            live_logs: std::collections::HashMap::new(),
             g_create_members: Vec::new(),
             g_edit: None,
             g_edit_name: String::new(),
@@ -1378,7 +1494,7 @@ impl UiState {
                 Filter::All => true,
                 Filter::Downloading => matches!(
                     d.status,
-                    Status::Active | Status::Waiting | Status::Paused
+                    Status::Active | Status::Seeding | Status::Waiting | Status::Paused
                 ),
                 Filter::Completed => matches!(d.status, Status::Complete | Status::Error),
             })
@@ -1505,79 +1621,85 @@ impl UiState {
             .collect();
 
         let mut items: Vec<DlEntry> = Vec::new();
-        for g in &self.groups {
-            let gids: Vec<String> = visible
-                .iter()
-                .filter(|d| g.has_member(&d.gid))
-                .map(|d| d.gid.clone())
-                .collect();
-            if gids.is_empty() && self.filter != Filter::All {
-                continue;
-            }
-            // `dateAdded`: the group's creation stamp, else its earliest
-            // member's `added_at`.
-            let earliest = visible
-                .iter()
-                .filter(|d| g.has_member(&d.gid))
-                .map(|d| d.added_at)
-                .filter(|t| *t > 0)
-                .min()
-                .unwrap_or(0);
-            let date_added = if g.added_at > 0 { g.added_at } else { earliest };
-            items.push(DlEntry::Group {
-                id: g.id.clone(),
-                gids,
-                date_added,
-            });
-        }
-        let yt_tracked: std::collections::HashSet<&str> = self
-            .youtube_cards
-            .iter()
-            .flat_map(|c| c.tracked_gids.iter().map(|s| s.as_str()))
-            .collect();
-        for d in &visible {
-            if !member_gids.contains(d.gid.as_str()) && !yt_tracked.contains(d.gid.as_str()) {
-                items.push(DlEntry::Download {
-                    gid: d.gid.clone(),
+        if self.source_filter == SourceFilter::All {
+            for g in &self.groups {
+                let gids: Vec<String> = visible
+                    .iter()
+                    .filter(|d| g.has_member(&d.gid))
+                    .map(|d| d.gid.clone())
+                    .collect();
+                if gids.is_empty() && self.filter != Filter::All {
+                    continue;
+                }
+                // `dateAdded`: the group's creation stamp, else its earliest
+                // member's `added_at`.
+                let earliest = visible
+                    .iter()
+                    .filter(|d| g.has_member(&d.gid))
+                    .map(|d| d.added_at)
+                    .filter(|t| *t > 0)
+                    .min()
+                    .unwrap_or(0);
+                let date_added = if g.added_at > 0 { g.added_at } else { earliest };
+                items.push(DlEntry::Group {
+                    id: g.id.clone(),
+                    gids,
+                    date_added,
                 });
+            }
+            let yt_tracked: std::collections::HashSet<&str> = self
+                .youtube_cards
+                .iter()
+                .flat_map(|c| c.tracked_gids.iter().map(|s| s.as_str()))
+                .collect();
+            for d in &visible {
+                if !member_gids.contains(d.gid.as_str()) && !yt_tracked.contains(d.gid.as_str()) {
+                    items.push(DlEntry::Download {
+                        gid: d.gid.clone(),
+                    });
+                }
             }
         }
         let q = self.search.trim().to_ascii_lowercase();
-        for r in &self.github_repos {
-            let show_filter = match self.filter {
-                Filter::All => true,
-                Filter::Downloading => r.source_dl.is_some() || r.release_dl.is_some(),
-                Filter::Completed => !r.history.is_empty(),
-            };
-            if !show_filter {
-                continue;
-            }
-            if !q.is_empty() {
-                let full = format!("{}/{}", r.owner, r.repo).to_ascii_lowercase();
-                if !full.contains(&q) && !r.url.to_ascii_lowercase().contains(&q) {
+        if matches!(self.source_filter, SourceFilter::All | SourceFilter::GitHub) {
+            for r in &self.github_repos {
+                let show_filter = match self.filter {
+                    Filter::All => true,
+                    Filter::Downloading => r.source_dl.is_some() || r.release_dl.is_some(),
+                    Filter::Completed => !r.history.is_empty(),
+                };
+                if !show_filter {
                     continue;
                 }
+                if !q.is_empty() {
+                    let full = format!("{}/{}", r.owner, r.repo).to_ascii_lowercase();
+                    if !full.contains(&q) && !r.url.to_ascii_lowercase().contains(&q) {
+                        continue;
+                    }
+                }
+                items.push(DlEntry::GitHubRepo { id: r.id.clone() });
             }
-            items.push(DlEntry::GitHubRepo { id: r.id.clone() });
         }
-        for c in &self.youtube_cards {
-            let show_filter = match self.filter {
-                Filter::All => true,
-                Filter::Downloading => c.active_gid.is_some() || c.starting,
-                Filter::Completed => !c.history.is_empty(),
-            };
-            if !show_filter {
-                continue;
-            }
-            if !q.is_empty() {
-                let t = c.title.to_ascii_lowercase();
-                let u = c.url.to_ascii_lowercase();
-                let up = c.uploader.to_ascii_lowercase();
-                if !t.contains(&q) && !u.contains(&q) && !up.contains(&q) {
+        if matches!(self.source_filter, SourceFilter::All | SourceFilter::YouTube) {
+            for c in &self.youtube_cards {
+                let show_filter = match self.filter {
+                    Filter::All => true,
+                    Filter::Downloading => c.active_gid.is_some() || c.starting,
+                    Filter::Completed => !c.history.is_empty(),
+                };
+                if !show_filter {
                     continue;
                 }
+                if !q.is_empty() {
+                    let t = c.title.to_ascii_lowercase();
+                    let u = c.url.to_ascii_lowercase();
+                    let up = c.uploader.to_ascii_lowercase();
+                    if !t.contains(&q) && !u.contains(&q) && !up.contains(&q) {
+                        continue;
+                    }
+                }
+                items.push(DlEntry::YouTubeCard { id: c.id.clone() });
             }
-            items.push(DlEntry::YouTubeCard { id: c.id.clone() });
         }
 
         // Sort keys are computed once per entry: the old closures rescanned
@@ -1760,6 +1882,7 @@ impl UiState {
         self.nd_path.clear();
         self.nd_magnet.clear();
         self.nd_connections = 16;
+        self.nd_connections_text = "16".to_owned();
         self.nd_torrent_tab = false;
         self.nd_focus_next = false;
         self.nd_pasted = false;
@@ -1871,8 +1994,10 @@ impl UiState {
     /// `watch(newUrl)` autofill — mirror the old rule: fill the Save As field
     /// from the URL, but only replace a value we filled ourselves.
     pub fn nd_autofill_filename(&mut self) {
-        if self.add_url.trim().is_empty() {
-            self.nd_filename.clear();
+        if self.add_url.trim().is_empty() || crate::youtube_ui::is_youtube_url(&self.add_url) {
+            if self.nd_filename == self.nd_autofill {
+                self.nd_filename.clear();
+            }
             self.nd_autofill.clear();
             return;
         }

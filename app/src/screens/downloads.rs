@@ -22,24 +22,38 @@ pub fn show(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
     // x+951 to the window edge.
     let mut vrect = ui.available_rect_before_wrap();
     vrect.max.x += 20.0;
+    let page_w = (vrect.width() - 20.0).max(100.0);
     // `.scroll-top-btn` scrolls `.content-area` back to the top; the flag is
     // raised by the button and consumed on the next ScrollArea build.
     let jump_top = ui
         .ctx()
         .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("dl_scroll_to_top")))
         .unwrap_or(false);
-    let mut sa = ScrollArea::vertical().auto_shrink([false, false]);
+    // Keep the scrollbar visible only when needed as a pure top overlay layer
+    // (`floating = true`, `floating_allocated_width = 0.0`) so appearing or
+    // disappearing allocates 0px and NEVER shifts any card or hero by even 1px.
+    let mut sa = ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
     if jump_top {
         sa = sa.vertical_scroll_offset(0.0);
     }
     let sort_was_open = state.sort_menu_open;
+    let source_was_open = state.source_menu_open;
     let scrolled = ui
         .scope_builder(egui::UiBuilder::new().max_rect(vrect), |ui| {
+            ui.spacing_mut().scroll.floating = true;
+            ui.spacing_mut().scroll.floating_allocated_width = 0.0;
+            ui.spacing_mut().scroll.floating_width = 4.0;
+            ui.spacing_mut().scroll.bar_width = 8.0;
+            ui.spacing_mut().scroll.bar_inner_margin = 0.0;
+            ui.spacing_mut().scroll.bar_outer_margin = 2.0;
             sa.show(ui, |ui| {
-                ui.set_max_width(ui.available_width() - 20.0);
+                let w = page_w;
+                ui.set_width(w);
+                ui.set_max_width(w);
                 // Exact CSS gaps: kill egui's default item spacing first.
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                let w = ui.available_width();
                 hero(state, ctx, ui, w);
                 ui.add_space(18.0); // `.settings-hero` margin-bottom
                 let has_gh = !state.github_repos.is_empty() || !state.youtube_cards.is_empty();
@@ -48,6 +62,7 @@ pub fn show(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
                     empty_state(state, ui, w);
                 } else if state.view_compact {
                     compact_list(state, ctx, ui, w);
+                    ui.add_space(32.0);
                 } else {
                     list(state, ctx, ui, w);
                     ui.add_space(40.0); // `.downloads-list` padding-bottom
@@ -76,6 +91,21 @@ pub fn show(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
                 && pos.is_some_and(|q| !menu.contains(q) && !anchor.contains(q))
             {
                 state.sort_menu_open = false;
+            }
+        }
+    }
+    if state.source_menu_open {
+        let anchor = ui
+            .data(|d| d.get_temp::<Rect>(egui::Id::unique("dl_source_anchor")))
+            .unwrap_or_else(|| Rect::from_min_size(pos2(0.0, 0.0), vec2(0.0, 0.0)));
+        let menu = source_menu(state, ui, anchor);
+        if source_was_open {
+            let (clicked, pos) =
+                ui.input(|i| (i.pointer.primary_clicked(), i.pointer.interact_pos()));
+            if clicked
+                && pos.is_some_and(|q| !menu.contains(q) && !anchor.contains(q))
+            {
+                state.source_menu_open = false;
             }
         }
     }
@@ -139,6 +169,7 @@ fn draw_drag_ghost(state: &UiState, ui: &Ui) {
             };
             let label = match vm.status {
                 Status::Active => "Active",
+                Status::Seeding => "Seeding",
                 Status::Waiting => "Waiting",
                 Status::Paused => "Paused",
                 Status::Complete => "Completed",
@@ -603,6 +634,9 @@ fn card_press(ui: &Ui, gid: &str, resp: &egui::Response) -> f32 {
 /// Expanding accent ripple from the pointer when a card is pressed, clipped to
 /// the card. Starts once per press and fades over `RIPPLE_SECS`.
 fn card_ripple(ui: &Ui, gid: &str, rect: Rect, resp: &egui::Response, accent: Color32) {
+    if ui.style().animation_time <= 0.0 {
+        return;
+    }
     const RIPPLE_SECS: f64 = 0.5;
     let now = ui.input(|i| i.time);
     let id = egui::Id::unique("dlc_ripple").with(gid);
@@ -925,8 +959,8 @@ fn hero(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32) {
         crate::ui::shade::soft_shadow(ui, rect, 20, Color32::from_rgb(16, 24, 40), 1.0, 2.0, 10);
     }
     ui.painter().rect_stroke(
-        rect.expand(1.0),
-        CornerRadius::same(21),
+        rect,
+        CornerRadius::same(20),
         Stroke::new(
             1.0,
             if p.is_light {
@@ -1068,12 +1102,15 @@ fn hero(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32) {
     } else {
         mk::blend(mk::blend(hero_c0, p.bg_card, bar_t), Color32::BLACK, 0.15)
     };
-    let sort_rect = bar_box(state, ctx, ui, bar, false, bar_base, "dl_hero");
+    let (sort_rect, source_rect) = bar_box(state, ctx, ui, bar, false, bar_base, "dl_hero");
 
-    // The `.sort-menu` popover is drawn once in `show()`: the last bar to lay
-    // out stores its button rect here, so the sticky toolbar wins when both
-    // exist.
-    ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_sort_anchor"), sort_rect));
+    // The `.sort-menu` / source-filter popovers are drawn once in `show()`: the
+    // last bar to lay out stores its button rect here, so the sticky toolbar
+    // wins when both exist.
+    ui.data_mut(|d| {
+        d.insert_temp(egui::Id::unique("dl_sort_anchor"), sort_rect);
+        d.insert_temp(egui::Id::unique("dl_source_anchor"), source_rect);
+    });
 }
 
 // --- Toolbar colours (CSS variables) -------------------------------------
@@ -1205,7 +1242,7 @@ fn bar_box(
     sticky: bool,
     base: Color32,
     salt: &str,
-) -> Rect {
+) -> (Rect, Rect) {
     let p = mk::pal();
     ui.painter()
         .rect_filled(bar, CornerRadius::same(10), toolbar_bg(&p));
@@ -1264,6 +1301,28 @@ fn bar_box(
     let sort_rect = Rect::from_min_size(pos2(x, bar.min.y + 11.0), vec2(28.0, 28.0));
     if btn(ui, sort_rect, "sort", false, "dl_sort", state.t("Sort")) {
         state.sort_menu_open = !state.sort_menu_open;
+        if state.sort_menu_open {
+            state.source_menu_open = false;
+        }
+    }
+    x += 30.0;
+    let source_rect = Rect::from_min_size(pos2(x, bar.min.y + 11.0), vec2(28.0, 28.0));
+    let source_active = state.source_filter != crate::state::SourceFilter::All || state.source_menu_open;
+    let source_icon = match state.source_filter {
+        crate::state::SourceFilter::All => "filter_alt",
+        crate::state::SourceFilter::GitHub => "code",
+        crate::state::SourceFilter::YouTube => "smart_display",
+    };
+    let source_tip = match state.source_filter {
+        crate::state::SourceFilter::All => "View All",
+        crate::state::SourceFilter::GitHub => "GitHub",
+        crate::state::SourceFilter::YouTube => "YouTube",
+    };
+    if btn(ui, source_rect, source_icon, source_active, "dl_source_filter", source_tip) {
+        state.source_menu_open = !state.source_menu_open;
+        if state.source_menu_open {
+            state.sort_menu_open = false;
+        }
     }
     x += 28.0 + 2.0;
     // `.bar-divider` #2 after [open_with][sort].
@@ -1278,14 +1337,14 @@ fn bar_box(
         let gids: Vec<String> = state
             .downloads
             .iter()
-            .filter(|d| d.status == Status::Active)
+            .filter(|d| matches!(d.status, Status::Active | Status::Seeding))
             .map(|d| d.gid.clone())
             .collect();
-        ctx.run(move |_| async move {
+        ctx.run(move |app| async move {
             // Vue's `pauseAll` fans out per item and toasts the first failure.
             let mut err = None;
             for gid in gids {
-                if let Err(e) = moonhunt_core::aria2::pause_download(gid.clone()).await {
+                if let Err(e) = moonhunt_core::aria2::pause_download(app.clone(), gid.clone()).await {
                     err.get_or_insert(e);
                 }
             }
@@ -1304,10 +1363,10 @@ fn bar_box(
             .filter(|d| d.status == Status::Paused)
             .map(|d| d.gid.clone())
             .collect();
-        ctx.run(move |_| async move {
+        ctx.run(move |app| async move {
             let mut err = None;
             for gid in gids {
-                if let Err(e) = moonhunt_core::aria2::resume_download(gid.clone()).await {
+                if let Err(e) = moonhunt_core::aria2::resume_download(app.clone(), gid.clone()).await {
                     err.get_or_insert(e);
                 }
             }
@@ -1319,7 +1378,39 @@ fn bar_box(
     }
     x += 30.0;
     let sweep_rect = Rect::from_min_size(pos2(x, bar.min.y + 11.0), vec2(28.0, 28.0));
-    if btn(ui, sweep_rect, "delete_sweep", false, "dl_sweep", state.t("Clear History")) {
+    let sweep_r = ui.interact(
+        sweep_rect,
+        egui::Id::unique("dl_sweep").with(salt),
+        Sense::click(),
+    );
+    if sweep_r.secondary_clicked() {
+        state.clear_delete_files = !state.clear_delete_files;
+    }
+    let del_files = state.clear_delete_files;
+    if del_files {
+        ui.painter().rect_filled(
+            sweep_rect,
+            CornerRadius::same(6),
+            mk::blend(p.bg_card, p.status_error, 0.16),
+        );
+    }
+    let sweep_icon = if del_files { "delete_forever" } else { "delete_sweep" };
+    let sweep_color = if del_files {
+        p.status_error
+    } else if sweep_r.hovered() {
+        p.accent_strong
+    } else {
+        p.text_muted
+    };
+    mi::paint_centered(ui.painter(), sweep_rect.center(), sweep_icon, 18.0, sweep_color);
+    let sweep_clicked = sweep_r.clicked();
+    let sweep_tip = if del_files {
+        "Clear History + Delete Files from Disk\nRight-click to disable file deletion"
+    } else {
+        "Clear History (keep files)\nRight-click to also delete files from disk"
+    };
+    sweep_r.on_hover_text(sweep_tip);
+    if sweep_clicked {
         // Clear every card: terminal history plus active/waiting/paused rows,
         // and the group containers. Marking cancelled first keeps the poller
         // from re-emitting rows while the async removals catch up.
@@ -1341,11 +1432,20 @@ fn bar_box(
         state.drag_group = None;
         ctx.run(move |app| async move {
             for gid in gids {
-                let _ = moonhunt_core::aria2::remove_download(app.clone(), gid.clone()).await;
+                let _ = moonhunt_core::aria2::remove_download_with_delete(
+                    app.clone(),
+                    gid.clone(),
+                    Some(del_files),
+                )
+                .await;
                 // Also covers rows aria2 already forgot about.
                 let _ = moonhunt_core::db::remove_download_from_db(app.clone(), gid.clone());
             }
-            Ok::<String, String>("History cleared".to_string())
+            Ok::<String, String>(if del_files {
+                "History and files cleared".to_string()
+            } else {
+                "History cleared".to_string()
+            })
         });
     }
     x += 28.0 + 2.0;
@@ -1409,7 +1509,7 @@ fn bar_box(
         Color32::from_rgb(0x0a, 0x0e, 0x1a),
     );
 
-    sort_rect
+    (sort_rect, source_rect)
 }
 
 /// `.sticky-toolbar` — fixed strip under the titlebar once the list scrolls
@@ -1450,8 +1550,11 @@ fn sticky_toolbar(state: &mut UiState, ctx: &Ctx, ui: &mut Ui) {
     );
     // Backdrop under the bar: the toolbar wash over the surface below it.
     let base = mk::blend(p.bg_surface, Color32::BLACK, if p.is_light { 0.0 } else { 0.15 });
-    let sort_rect = bar_box(state, ctx, ui, bar, true, base, "dl_sticky");
-    ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_sort_anchor"), sort_rect));
+    let (sort_rect, source_rect) = bar_box(state, ctx, ui, bar, true, base, "dl_sticky");
+    ui.data_mut(|d| {
+        d.insert_temp(egui::Id::unique("dl_sort_anchor"), sort_rect);
+        d.insert_temp(egui::Id::unique("dl_source_anchor"), source_rect);
+    });
 }
 
 /// `.scroll-top-btn`: 44px circle, bottom/right 24, appears past 400px.
@@ -1492,12 +1595,12 @@ fn scroll_top_button(ui: &mut Ui) {
     }
 }
 
-/// `.hero-bottom-bar .bar-box`: 377x50 (three dividers).
-const BAR_W: f32 = 377.0;
+/// `.hero-bottom-bar .bar-box`: 407x50 (three dividers + source filter button).
+const BAR_W: f32 = 407.0;
 const BAR_H: f32 = 50.0;
 /// Sticky variant has one divider fewer (its view buttons share a group with
-/// `open_with`): 377 - 17 - 2 = 358.
-const STICKY_BAR_W: f32 = 358.0;
+/// `open_with`): 407 - 17 - 2 = 388.
+const STICKY_BAR_W: f32 = 388.0;
 
 const SORT_KEYS: [(SortKey, &str); 5] = [
     (SortKey::Added, "Date Added"),
@@ -1627,21 +1730,120 @@ fn sort_menu(state: &mut UiState, ui: &mut Ui, sort_btn: Rect) -> Rect {
     outer
 }
 
+/// Source-filter dropdown (`View All` / `GitHub` / `YouTube`) anchored to
+/// the toolbar's source-filter button.
+fn source_menu(state: &mut UiState, ui: &mut Ui, source_btn: Rect) -> Rect {
+    let p = mk::pal();
+    let menu_w = 156.0;
+    const ITEM_H: f32 = 7.0 + 13.0 * 1.364 + 7.0;
+    const LABEL_H: f32 = 6.0 + 10.0 * 1.364 + 4.0;
+    let h = 6.0 + LABEL_H + ITEM_H * 3.0 + 6.0 + 2.0;
+    let outer = Rect::from_min_size(
+        pos2(source_btn.max.x - menu_w, source_btn.max.y + 6.0),
+        vec2(menu_w, h),
+    );
+    const OPTIONS: [(crate::state::SourceFilter, &str, &str); 3] = [
+        (crate::state::SourceFilter::All, "View All", "filter_alt"),
+        (crate::state::SourceFilter::GitHub, "GitHub", "code"),
+        (crate::state::SourceFilter::YouTube, "YouTube", "smart_display"),
+    ];
+    egui::Area::new(egui::Id::unique("dl_source_menu"))
+        .fixed_pos(outer.min)
+        .order(egui::Order::Foreground)
+        .show(ui.ctx(), |ui| {
+            let (menu, _) = ui.allocate_exact_size(outer.size(), Sense::click());
+            let (ink, a) = if p.is_light {
+                (Color32::from_rgb(16, 24, 40), 33)
+            } else {
+                (Color32::BLACK, 110)
+            };
+            crate::ui::shade::soft_shadow(ui, menu, 10, ink, 8.0, 24.0, a);
+            paint_card(ui, menu, 10.0, p.bg_card, p.border_strong);
+            let mut y = menu.min.y + 1.0 + 6.0;
+            let c = Color32::from_rgba_unmultiplied(
+                p.text_dim.r(),
+                p.text_dim.g(),
+                p.text_dim.b(),
+                153,
+            );
+            draw_text_spaced(
+                ui,
+                pos2(menu.min.x + 17.0, y + 6.0 + 10.0 * 1.364 / 2.0),
+                Align2::LEFT_CENTER,
+                "SOURCE",
+                regular(10.0),
+                c,
+                0.06 * 10.0,
+                10.0 / 24.0,
+            );
+            y += LABEL_H;
+            for (kind, text, icon) in OPTIONS {
+                let r = Rect::from_min_size(
+                    pos2(menu.min.x + 7.0, y),
+                    vec2(menu_w - 14.0, ITEM_H),
+                );
+                let rr = ui.interact(
+                    r,
+                    egui::Id::unique("dl_src_mi").with(text),
+                    Sense::click(),
+                );
+                if rr.hovered() {
+                    ui.painter().rect_filled(
+                        r,
+                        CornerRadius::same(6),
+                        mk::blend(p.bg_card, p.accent, 0.06),
+                    );
+                }
+                let active = state.source_filter == kind;
+                let fg = if active { p.accent_strong } else { p.text };
+                mi::paint_centered(
+                    ui.painter(),
+                    pos2(r.min.x + 17.0, r.center().y),
+                    icon,
+                    15.0,
+                    if active { p.accent_strong } else { p.text_muted },
+                );
+                draw_text(
+                    ui,
+                    pos2(r.min.x + 32.0, r.center().y),
+                    Align2::LEFT_CENTER,
+                    text,
+                    if active { semibold(13.0) } else { regular(13.0) },
+                    fg,
+                );
+                if rr.clicked() {
+                    state.source_filter = kind;
+                    state.source_menu_open = false;
+                }
+                y += ITEM_H;
+            }
+        });
+    outer
+}
+
 // â”€â”€ Card data snapshot (breaks the borrow before actions run) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 struct CardView {
     gid: String,
     filename: String,
     path: String,
+    url: String,
     status: Status,
     is_yt: bool,
+    is_torrent: bool,
+    is_magnet: bool,
     progress: f32,
     speed: String,
+    speed_raw: u64,
+    upload_speed: String,
+    upload_speed_raw: u64,
+    uploaded: u64,
     completed: u64,
     total: u64,
     size_text: String,
     eta: String,
     connections: Option<u32>,
+    leechers: Option<u32>,
     error: String,
     /// `fileState` of completed rows (`moved` / `removed` render a badge).
     file_state: String,
@@ -1653,15 +1855,23 @@ impl CardView {
             gid: d.gid.clone(),
             filename: d.filename.clone(),
             path: d.path.clone(),
+            url: d.url.clone(),
             status: d.status,
             is_yt: d.is_yt,
+            is_torrent: d.is_torrent,
+            is_magnet: d.is_magnet(),
             progress: d.progress,
             speed: d.speed_display(),
+            speed_raw: d.speed,
+            upload_speed: d.upload_speed_display(),
+            upload_speed_raw: d.upload_speed,
+            uploaded: d.uploaded,
             completed: d.completed,
             total: d.total,
             size_text: d.size_text.clone(),
             eta: d.eta_display(),
             connections: d.connections,
+            leechers: d.leechers,
             error: if d.error_message.is_empty() {
                 d.error_code.clone()
             } else {
@@ -1671,13 +1881,61 @@ impl CardView {
         }
     }
 
+    fn url_host(&self) -> &str {
+        self.url
+            .split("://")
+            .nth(1)
+            .and_then(|s| s.split('/').next())
+            .and_then(|s| s.split(':').next())
+            .map(|s| s.strip_prefix("www.").unwrap_or(s))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("server")
+    }
+
+    fn live_log_fallback(&self) -> Option<String> {
+        let host = self.url_host();
+        match self.status {
+            Status::Waiting => Some(format!("Queued in aria2 for {host}...")),
+            Status::Seeding => {
+                let leechers = self.leechers.unwrap_or(0);
+                if self.upload_speed_raw > 0 && leechers > 0 {
+                    Some(format!("Seeding to {leechers} leechers..."))
+                } else if leechers > 0 {
+                    Some(format!("Seeding ({leechers} leechers connected)..."))
+                } else {
+                    Some("Seeding — waiting for leechers...".to_owned())
+                }
+            }
+            Status::Active if self.is_yt => {
+                if self.completed == 0 {
+                    Some("Extracting stream via yt-dlp...".to_owned())
+                } else {
+                    Some("Downloading via yt-dlp...".to_owned())
+                }
+            }
+            Status::Active => {
+                if self.total == 0 && self.completed == 0 {
+                    Some(format!("Connecting to {host}..."))
+                } else if self.completed == 0 {
+                    Some(format!("Connected to {host} — starting stream..."))
+                } else if self.speed_raw > 0 {
+                    Some(format!("Receiving from {host}..."))
+                } else {
+                    Some(format!("Waiting for {host}..."))
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// (glyph, color, label) of the status pill (`getStatusIcon`/getTextStyle).
     fn pill(&self) -> (&'static str, Color32, &'static str) {
         let p = mk::pal();
         match self.status {
             Status::Active => ("play_circle", p.status_active, "Active"),
+            Status::Seeding => ("cloud_upload", Status::Seeding.color(), "Seeding"),
             Status::Waiting => ("schedule", p.status_waiting, "Waiting"),
-            Status::Paused => ("pause_circle", p.status_paused, "Paused"),
+            Status::Paused => ("pause_circle_filled", p.status_paused, "Paused"),
             Status::Complete => ("check_circle", p.status_complete, "Completed"),
             Status::Error => ("error", p.status_error, "Failed"),
             Status::Removed => ("cancel", p.status_cancelled, "Cancelled"),
@@ -1690,6 +1948,7 @@ impl CardView {
     fn pill_bg(&self) -> Color32 {
         let c = match self.status {
             Status::Active => (79, 195, 247),
+            Status::Seeding => (167, 139, 250),
             Status::Waiting => (100, 181, 246),
             Status::Paused => (255, 167, 38),
             Status::Complete => (129, 199, 132),
@@ -1717,6 +1976,13 @@ impl CardView {
                     )
                 }
             }
+            Status::Seeding => {
+                if self.uploaded > 0 {
+                    format!("{} · ↑ {}", format_bytes(self.total), format_bytes(self.uploaded))
+                } else {
+                    format_bytes(self.total)
+                }
+            }
             _ => format_bytes(self.total),
         }
     }
@@ -1733,6 +1999,7 @@ impl CardView {
     /// `.dlc-progress-fill` background per status.
     fn progress_color(&self) -> Color32 {
         match self.status {
+            Status::Seeding => Status::Seeding.color(),
             Status::Error => Color32::from_rgb(0xef, 0x53, 0x50),
             Status::Paused => Color32::from_rgb(0xd6, 0x8e, 0x26),
             Status::Removed => Color32::from_rgb(0x9e, 0x9e, 0x9e),
@@ -1748,10 +2015,11 @@ impl CardView {
 /// 22.3) + pad 12 + 2px border = 120.6.
 const CARD_H: f32 = 120.6;
 
-fn list(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, _w: f32) {
+fn list(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32) {
+    ui.set_max_width(w);
     let entries = state.grouped_entries();
     for (i, entry) in entries.iter().enumerate() {
-        // `.downloads-list` is a flex column with `gap: 6px` â€” the gap sits
+        // `.downloads-list` is a flex column with `gap: 6px` — the gap sits
         // *between* the cards, not above the first one.
         if i > 0 {
             ui.add_space(6.0);
@@ -1767,14 +2035,14 @@ fn list(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, _w: f32) {
                 draw_plain_card(state, ctx, ui, gid, false)
             }
             crate::state::DlEntry::GitHubRepo { id } => {
-                crate::github_ui::draw_single_repo_card(state, ctx, ui, ui.available_width(), id);
+                crate::github_ui::draw_single_repo_card(state, ctx, ui, w, id);
             }
             crate::state::DlEntry::YouTubeCard { id } => {
                 crate::youtube_ui::draw_single_youtube_card(
                     state,
                     ctx,
                     ui,
-                    ui.available_width(),
+                    w,
                     id,
                 );
             }
@@ -2669,11 +2937,16 @@ fn draw_card_top(
             vec2(preview_size, preview_size),
         );
         let egui_ctx = ui.ctx().clone();
+        let preview_path = if state.settings.performance_mode {
+            ""
+        } else {
+            card.path.as_str()
+        };
         crate::ui::preview::draw_file_preview(
             ui,
             &egui_ctx,
             preview_rect,
-            &card.path,
+            preview_path,
             &card.filename,
             10,
             &p,
@@ -2719,6 +2992,8 @@ fn draw_card_top(
         let color = match danger {
             ActionHover::None if rr.hovered() => p.text,
             ActionHover::None => p.text_muted,
+            ActionHover::Seeding if rr.hovered() => Status::Seeding.color(),
+            ActionHover::Seeding => Status::Seeding.color().gamma_multiply(0.82),
             ActionHover::Paused if rr.hovered() => p.status_paused,
             ActionHover::Paused => p.text_muted,
             ActionHover::Error if rr.hovered() => p.status_error,
@@ -2798,6 +3073,30 @@ fn draw_card_top(
             "yt-dlp",
             bf,
             p.status_error,
+            0.0,
+            b_smear,
+        );
+        x += bw + 6.0;
+    } else if card.is_torrent {
+        let bf = regular(10.0);
+        let b_smear = 10.0 / 24.0;
+        let (lbl, tcol) = if card.is_magnet {
+            ("MAGNET", Color32::from_rgb(0x38, 0xbd, 0xf8))
+        } else {
+            ("TORRENT", Color32::from_rgb(0xb3, 0x9d, 0xdb))
+        };
+        let btw = spaced_text_width(ui, lbl, bf.clone(), 0.0, b_smear);
+        let bw = 8.0 + btw + 8.0;
+        let badge = Rect::from_min_size(pos2(x, cy - 9.0), vec2(bw, 18.0));
+        ui.painter()
+            .rect_filled(badge, CornerRadius::same(4), mk::blend(p.bg_card, tcol, 0.12));
+        draw_text_spaced_centered(
+            ui,
+            badge.center(),
+            Align::Center,
+            lbl,
+            bf,
+            tcol,
             0.0,
             b_smear,
         );
@@ -2892,8 +3191,36 @@ fn draw_card_top(
     draw_text(ui, pos2(x, cy), Align2::LEFT_CENTER, &size_s, regular(11.0), p.text_dim);
     x += size_w;
 
-    // `.dlc-info` is a wrap-capable flow row: speed and ETA follow the size.
-    if card.status == Status::Active && !card.speed.is_empty() {
+    // `.dlc-info` is a wrap-capable flow row: speed/ETA when downloading, upload speed when seeding.
+    if card.status == Status::Seeding {
+        let up_col = Status::Seeding.color();
+        let up_txt = if card.upload_speed.is_empty() {
+            "0 B/s"
+        } else {
+            &card.upload_speed
+        };
+        x += 6.0;
+        mi::paint_centered(
+            ui.painter(),
+            pos2(x + 7.0, cy),
+            "arrow_upward",
+            14.0,
+            up_col,
+        );
+        x += 14.0 + 3.0;
+        let sf = regular(11.0);
+        let r = draw_text_spaced(
+            ui,
+            pos2(x, cy),
+            Align2::LEFT_CENTER,
+            up_txt,
+            sf,
+            up_col,
+            0.0,
+            11.0 / 24.0,
+        );
+        x = r.max.x;
+    } else if card.status == Status::Active && !card.speed.is_empty() {
         x += 6.0;
         mi::paint_centered(
             ui.painter(),
@@ -2958,42 +3285,85 @@ fn draw_card_top(
         }
     }
 
-    // ── Bottom row: layers ✥ connections (+ the group chip when grouped).
-    // aria2 resets `connections` to 0 once a transfer stops; the old app keeps
-    // the last known count (1 for a finished file), so fall back to 1.
-    let conn = card.connections.filter(|c| *c > 0).unwrap_or(1);
+    // ── Bottom row: connections/peers count + info tooltip (+ error/group chip).
+    // aria2 resets `connections` to 0 once a transfer stops; for torrents keep
+    // 0 when seeding with no peers connected yet, otherwise fall back to 1.
+    let conn = if card.is_torrent && card.status == Status::Seeding {
+        card.leechers.unwrap_or(0)
+    } else if card.is_torrent && card.status == Status::Active {
+        card.connections.unwrap_or(0)
+    } else {
+        card.connections.filter(|c| *c > 0).unwrap_or(1)
+    };
     let cf = regular(10.5);
-    // Order the finished sentence, not the fragment: gluing a number to an
-    // already-visual word puts the count on the left, where a Persian sentence
-    // ends, so the label read back to front.
-    let conn_text = state.t_of(&format!("{conn} {}", state.raw("connections")));
+    let conn_text = if card.is_torrent && card.status == Status::Seeding {
+        format!("{conn} leechers")
+    } else if card.is_torrent {
+        state.t_of(&format!("{conn} {}", state.raw("peers")))
+    } else {
+        conn.to_string()
+    };
     let cw = text_width(ui, &conn_text, cf.clone());
-    // `.dlc-bottom` spans 85.3..107.6 inside the border box: centre 96.45.
-    let bottom_cy = rect.min.y + 96.45;
+    // `.dlc-bottom` spans 85.3..107.6 inside the border box: integer-snapped center.
+    let bottom_cy = (rect.min.y + 96.5).round();
+    let icon_cy = bottom_cy - 0.5;
     mi::paint_centered(
         ui.painter(),
-        pos2(content_x + 6.0, bottom_cy),
-        "layers",
-        12.0,
+        pos2(content_x + 6.0, icon_cy),
+        if card.is_torrent { "hub" } else { "layers" },
+        12.5,
         p.text_muted,
     );
     draw_text(
         ui,
-        pos2(content_x + 12.0 + 3.0, bottom_cy),
+        pos2(content_x + 12.5 + 4.0, bottom_cy),
         Align2::LEFT_CENTER,
         &conn_text,
         cf,
         p.text_muted,
     );
+    let help_rect = Rect::from_min_size(
+        pos2(content_x + 12.5 + 4.0 + cw + 4.0, bottom_cy - 8.0),
+        vec2(16.0, 16.0),
+    );
+    let help_resp = ui.interact(
+        help_rect,
+        egui::Id::unique("dlc_conn_help").with(&card.gid),
+        Sense::hover(),
+    );
+    if help_resp.hovered() {
+        ui.painter().circle_filled(
+            pos2(help_rect.center().x, icon_cy),
+            8.0,
+            p.hover_veil,
+        );
+    }
+    mi::paint_centered(
+        ui.painter(),
+        pos2(help_rect.center().x, icon_cy),
+        "error_outline",
+        14.0,
+        if help_resp.hovered() { p.accent_strong } else { p.text_dim },
+    );
+    let tip = if card.is_torrent && card.status == Status::Seeding {
+        state.t("Connected BitTorrent leechers currently downloading pieces from you.")
+    } else if card.is_torrent {
+        state.t("Connected BitTorrent peers currently sharing pieces of this torrent.")
+    } else {
+        state.t("Active parallel HTTP connections downloading this file simultaneously.")
+    };
+    help_resp.on_hover_text(tip);
+    let mut left_edge = help_rect.max.x + 8.0;
     if card.status == Status::Error && !card.error.is_empty() {
         // `.dlc-btn-sm.error-sm`: hover-bg chip, 10.5/600 muted, pad 4 8.
         let ef = semibold(10.5);
         let err_label = state.t("Error");
         let bw = 8.0 + 13.0 + 4.0 + text_width(ui, err_label, ef.clone()) + 8.0;
         let b = Rect::from_min_size(
-            pos2(content_x + 12.0 + 3.0 + cw + 8.0, bottom_cy - 11.15),
+            pos2(left_edge, bottom_cy - 11.15),
             vec2(bw, 22.3),
         );
+        left_edge = b.max.x + 8.0;
         let rr = ui.interact(b, egui::Id::unique("dlc_err").with(&card.gid), Sense::click());
         ui.painter().rect_filled(
             b,
@@ -3023,6 +3393,7 @@ fn draw_card_top(
     // `.dlc-group-wrap`: a `Group` chip at the bottom-right (only cards that
     // are already inside a group get one — the old template passes
     // `:groups="[]"` to ungrouped cards).
+    let mut right_edge = rect.max.x - 16.0;
     if in_group && !state.groups.is_empty() && card.status != Status::Complete {
         let gf = semibold(10.5);
         let grp_label = state.t("Group");
@@ -3031,6 +3402,7 @@ fn draw_card_top(
             pos2(rect.max.x - 16.0 - bw, bottom_cy - 11.15),
             vec2(bw, 22.3),
         );
+        right_edge = b.min.x - 10.0;
         let rr = ui.interact(b, egui::Id::unique("dlc_grp").with(&card.gid), Sense::click());
         ui.painter().rect_filled(
             b,
@@ -3070,10 +3442,52 @@ fn draw_card_top(
             };
         }
     }
+
+    // Mini live log at the bottom-right showing what the app and aria2 are doing
+    // — strictly restricted to live states so finished/paused/failed cards never
+    // keep stale transfer logs visible.
+    let live_log = if matches!(card.status, Status::Active | Status::Seeding | Status::Waiting) {
+        state
+            .live_logs
+            .get(&card.gid)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .or_else(|| card.live_log_fallback())
+    } else {
+        None
+    };
+    if let Some(log_text) = live_log {
+        let avail = right_edge - left_edge;
+        if avail > 60.0 {
+            let lf = regular(10.5);
+            let clipped = ellipsize(ui, &log_text, lf.clone(), (avail - 12.0).max(40.0));
+            let dot_c = match card.status {
+                Status::Seeding => Status::Seeding.color(),
+                Status::Waiting => p.status_waiting,
+                Status::Error => p.status_paused,
+                _ => p.accent_strong,
+            };
+            let tw = text_width(ui, &clipped, lf.clone());
+            ui.painter().circle_filled(
+                pos2(right_edge - tw - 7.0, bottom_cy),
+                2.5,
+                dot_c,
+            );
+            draw_text(
+                ui,
+                pos2(right_edge, bottom_cy),
+                Align2::RIGHT_CENTER,
+                &clipped,
+                lf,
+                p.text_muted,
+            );
+        }
+    }
 }
 
 enum ActionHover {
     None,
+    Seeding,
     Paused,
     Error,
 }
@@ -3085,15 +3499,24 @@ fn card_actions(card: &CardView) -> Vec<CardAction> {
     let mut v: Vec<CardAction> = Vec::new();
     match card.status {
         Status::Active | Status::Waiting => v.push(("pause", ActionHover::None)),
+        Status::Seeding => {
+            v.push(("pause", ActionHover::None));
+            v.push(("stop_circle", ActionHover::Seeding));
+        }
         Status::Paused => v.push(("play_arrow", ActionHover::None)),
         Status::Error => v.push(("refresh", ActionHover::None)),
-        Status::Complete => v.push(("download", ActionHover::None)),
+        Status::Complete => {
+            if card.is_torrent {
+                v.push(("cloud_upload", ActionHover::Seeding));
+            }
+            v.push(("download", ActionHover::None));
+        }
         Status::Removed => v.push(("refresh", ActionHover::None)),
     }
     v.push(("folder_open", ActionHover::None));
     v.push(("description", ActionHover::None));
     match card.status {
-        Status::Active | Status::Waiting | Status::Paused => {
+        Status::Active | Status::Seeding | Status::Waiting | Status::Paused => {
             v.push(("cancel", ActionHover::Paused))
         }
         _ => v.push(("close", ActionHover::Error)),
@@ -3104,6 +3527,8 @@ fn card_actions(card: &CardView) -> Vec<CardAction> {
 fn action_of(icon: &str) -> &'static str {
     match icon {
         "pause" => "pause",
+        "stop_circle" => "stop_seeding",
+        "cloud_upload" => "seed",
         "play_arrow" => "resume",
         "refresh" => "retry",
         "download" => "redownload",
@@ -3119,6 +3544,8 @@ fn action_of(icon: &str) -> &'static str {
 fn action_tooltip(icon: &str) -> &'static str {
     match icon {
         "pause" => "Pause",
+        "stop_circle" => "Stop seeding",
+        "cloud_upload" => "Start seeding",
         "play_arrow" => "Resume",
         "refresh" => "Retry",
         "download" => "Redownload",
@@ -3137,14 +3564,24 @@ fn run_card_action(state: &mut UiState, ctx: &Ctx, card: &CardView, action: &str
     match action {
         // Vue's `pauseDownload`/`resumeDownload`/`retryDownload` are silent on
         // success and prefix their failures with the action name.
-        "pause" => ctx.run(move |_| async move {
-            moonhunt_core::aria2::pause_download(gid)
+        "pause" => ctx.run(move |app| async move {
+            moonhunt_core::aria2::pause_download(app, gid)
                 .await
                 .map_err(|e| format!("Failed to pause: {e}"))
                 .map(|_| String::new())
         }),
-        "resume" => ctx.run(move |_| async move {
-            moonhunt_core::aria2::resume_download(gid)
+        "stop_seeding" => ctx.run(move |app| async move {
+            moonhunt_core::aria2::stop_seeding(app, gid)
+                .await
+                .map_err(|e| format!("Failed to stop seeding: {e}"))
+        }),
+        "seed" => ctx.run(move |app| async move {
+            moonhunt_core::aria2::seed_torrent(app, gid)
+                .await
+                .map_err(|e| format!("Failed to start seeding: {e}"))
+        }),
+        "resume" => ctx.run(move |app| async move {
+            moonhunt_core::aria2::resume_download(app, gid)
                 .await
                 .map_err(|e| format!("Failed to resume: {e}"))
                 .map(|_| String::new())
@@ -3251,7 +3688,8 @@ fn culled_row(ui: &mut Ui, index: usize, force: bool, mut draw: impl FnMut(&mut 
     });
 }
 
-fn compact_list(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, _w: f32) {
+fn compact_list(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32) {
+    ui.set_max_width(w);
     let entries = state.grouped_entries();
     for (i, entry) in entries.iter().enumerate() {
         // `.downloads-compact { gap: 6px }` — between rows only.
@@ -3273,14 +3711,14 @@ fn compact_list(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, _w: f32) {
                 }
             }
             crate::state::DlEntry::GitHubRepo { id } => {
-                crate::github_ui::draw_single_repo_card(state, ctx, ui, ui.available_width(), id);
+                crate::github_ui::draw_single_repo_card(state, ctx, ui, w, id);
             }
             crate::state::DlEntry::YouTubeCard { id } => {
                 crate::youtube_ui::draw_single_youtube_card(
                     state,
                     ctx,
                     ui,
-                    ui.available_width(),
+                    w,
                     id,
                 );
             }
@@ -3464,6 +3902,42 @@ fn draw_compact_card(
             8.5 / 24.0,
         );
         mx += tw2 + 6.0;
+    } else if card.is_torrent {
+        let tf = regular(8.5);
+        const TAG_H: f32 = 1.0 + 11.6 + 1.0 + 2.0;
+        let (lbl, icon, tcol) = if card.is_magnet {
+            ("Magnet", "link", Color32::from_rgb(0x38, 0xbd, 0xf8))
+        } else {
+            ("Torrent", "hub", Color32::from_rgb(0xb3, 0x9d, 0xdb))
+        };
+        let tw2 = 5.0 + 10.0 + 2.0 + text_width(ui, lbl, tf.clone()) + 5.0 + 2.0;
+        let tag = Rect::from_min_size(pos2(mx, meta_cy - TAG_H * 0.5), vec2(tw2, TAG_H));
+        ui.painter().rect_filled(
+            tag,
+            CornerRadius::same(3),
+            Color32::from_rgba_unmultiplied(tcol.r(), tcol.g(), tcol.b(), 31),
+        );
+        ui.painter().rect_stroke(
+            tag,
+            CornerRadius::same(3),
+            Stroke::new(
+                1.0,
+                Color32::from_rgba_unmultiplied(tcol.r(), tcol.g(), tcol.b(), 51),
+            ),
+            StrokeKind::Inside,
+        );
+        mi::paint_centered(ui.painter(), pos2(mx + 1.0 + 5.0 + 5.0, meta_cy), icon, 10.0, tcol);
+        draw_text_spaced(
+            ui,
+            pos2(mx + 1.0 + 5.0 + 10.0 + 2.0, meta_cy),
+            Align2::LEFT_CENTER,
+            lbl,
+            tf,
+            tcol,
+            0.03 * 8.5,
+            8.5 / 24.0,
+        );
+        mx += tw2 + 6.0;
     }
 
     // `.dlc-file-state`: 8.5/700, pad 1 5, r3, gap 2, 10px icon, 1px tinted
@@ -3543,7 +4017,33 @@ fn draw_compact_card(
     );
 
     // `.dlc-speed`: arrow 12px + gap 3 + stack(speed, connections pill, eta).
-    if card.status == Status::Active && !card.speed.is_empty() {
+    if card.status == Status::Seeding {
+        let up_col = Status::Seeding.color();
+        let up_txt = if card.upload_speed.is_empty() {
+            "0 B/s"
+        } else {
+            &card.upload_speed
+        };
+        mi::paint_centered(
+            ui.painter(),
+            pos2(speed_x + 6.0, row_cy),
+            "arrow_upward",
+            12.0,
+            up_col,
+        );
+        let sx = speed_x + 12.0 + 3.0;
+        let sf = regular(11.0);
+        draw_text_spaced(
+            ui,
+            pos2(sx, row_cy),
+            Align2::LEFT_CENTER,
+            up_txt,
+            sf,
+            up_col,
+            0.0,
+            11.0 / 48.0,
+        );
+    } else if card.status == Status::Active && !card.speed.is_empty() {
         mi::paint_centered(
             ui.painter(),
             pos2(speed_x + 6.0, row_cy),
@@ -3630,6 +4130,8 @@ fn draw_compact_card(
         let color = match danger {
             ActionHover::None if rr.hovered() => p.text,
             ActionHover::None => p.text_muted,
+            ActionHover::Seeding if rr.hovered() => Status::Seeding.color(),
+            ActionHover::Seeding => Status::Seeding.color().gamma_multiply(0.82),
             ActionHover::Paused if rr.hovered() => p.status_paused,
             ActionHover::Paused => p.text_muted,
             ActionHover::Error if rr.hovered() => p.status_error,
@@ -3670,13 +4172,22 @@ fn card_compact_actions(card: &CardView) -> Vec<CardAction> {
     let mut v: Vec<CardAction> = Vec::new();
     match card.status {
         Status::Active | Status::Waiting => v.push(("pause", ActionHover::None)),
+        Status::Seeding => {
+            v.push(("pause", ActionHover::None));
+            v.push(("stop_circle", ActionHover::Seeding));
+        }
         Status::Paused => v.push(("play_arrow", ActionHover::None)),
         Status::Error | Status::Removed => v.push(("refresh", ActionHover::None)),
-        Status::Complete => v.push(("download", ActionHover::None)),
+        Status::Complete => {
+            if card.is_torrent {
+                v.push(("cloud_upload", ActionHover::Seeding));
+            }
+            v.push(("download", ActionHover::None));
+        }
     }
     v.push(("folder_open", ActionHover::None));
     match card.status {
-        Status::Active | Status::Waiting | Status::Paused => {
+        Status::Active | Status::Seeding | Status::Waiting | Status::Paused => {
             v.push(("cancel", ActionHover::Paused))
         }
         _ => v.push(("close", ActionHover::Error)),

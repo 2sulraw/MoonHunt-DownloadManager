@@ -684,6 +684,22 @@ pub fn draw_single_youtube_card(
         state.drag_gid = None;
         crate::screens::downloads::drop_card(state, ctx, ui, card_id, None);
     }
+    if bg_resp.as_ref().is_some_and(|r| r.secondary_clicked()) {
+        state.card_cm_open = true;
+        state.card_cm_kind = Some(crate::state::CardKind::YouTube);
+        state.card_cm_id = Some(card_id.to_owned());
+        state.card_cm_pos = ui
+            .ctx()
+            .pointer_interact_pos()
+            .or_else(|| prev_rect.map(|r| r.center()))
+            .unwrap_or_else(|| egui::pos2(200.0, 200.0));
+    }
+    if state.focus_gid.as_deref() == Some(card_id) {
+        state.focus_gid = None;
+        if let Some(r) = prev_rect {
+            ui.scroll_to_rect(r, Some(egui::Align::Center));
+        }
+    }
 
     let card_hovered = prev_rect
         .is_some_and(|r| ui.ctx().pointer_latest_pos().is_some_and(|q| r.contains(q)));
@@ -712,6 +728,618 @@ pub fn draw_single_youtube_card(
         border = mk::blend(border, p.accent, 0.45 * press);
     }
 
+    if state.view_compact {
+        const COMPACT_H: f32 = 48.0;
+        let expand_id = egui::Id::unique(("yt-compact-expanded", card_id));
+        let mut expanded = ui.data(|d| d.get_temp::<bool>(expand_id)).unwrap_or(false);
+        let has_hist = !snapshot.history.is_empty();
+        let yt_red = Color32::from_rgb(239, 83, 80);
+        let disp_title = if snapshot.title.is_empty() {
+            snapshot.url.clone()
+        } else {
+            snapshot.title.clone()
+        };
+
+        if !expanded {
+            let (slot_rect, _) = ui.allocate_exact_size(vec2(w, COMPACT_H), Sense::hover());
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_card_rect").with(card_id), slot_rect));
+            let lift_y = if is_being_dragged {
+                0.0
+            } else if card_hovered {
+                -1.0
+            } else {
+                0.0
+            } + 1.6 * press;
+            let card_rect = slot_rect.translate(vec2(0.0, lift_y));
+
+            ui.painter().rect_filled(card_rect, CornerRadius::same(8), p.bg_card);
+            ui.painter().rect_stroke(
+                card_rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
+            if is_being_dragged {
+                ui.painter().rect_filled(
+                    card_rect,
+                    CornerRadius::same(8),
+                    p.bg_surface.gamma_multiply(0.45),
+                );
+            }
+
+            let title_cy = card_rect.min.y + 15.5;
+            let meta_cy = card_rect.min.y + 33.5;
+            let row_cy = card_rect.min.y + 24.0;
+            let x0 = card_rect.min.x + 12.0;
+            let actions_w = 4.0 * 26.0 + 3.0 * 2.0;
+            let actions_x = card_rect.max.x - 12.0 - actions_w;
+            let text_max = (actions_x - 12.0 - x0).max(80.0);
+
+            if let Some(ref vm) = active_vm {
+                let box_w = text_max.min(280.0);
+                let box_rect = Rect::from_min_size(pos2(x0, title_cy - 10.0), vec2(box_w, 20.0));
+                ui.painter().rect_filled(box_rect, CornerRadius::same(5), p.bg_surface);
+                ui.painter().rect_stroke(
+                    box_rect,
+                    CornerRadius::same(5),
+                    Stroke::new(1.0, p.border),
+                    StrokeKind::Inside,
+                );
+                paint_yt_progress(
+                    ui,
+                    box_rect,
+                    card_id,
+                    vm,
+                    &p,
+                    &mut want_toggle_pause,
+                    &mut want_cancel_dl,
+                );
+            } else {
+                let tf = FontId::new(12.5, tokens::typography::semibold_family());
+                let shaped_title = crate::rtl::truncate(&disp_title, |s| {
+                    ui.painter()
+                        .layout_no_wrap(s.to_owned(), tf.clone(), p.text)
+                        .size()
+                        .x
+                        <= text_max
+                });
+                ui.painter().text(pos2(x0, title_cy), Align2::LEFT_CENTER, shaped_title, tf, p.text);
+            }
+
+            // Meta line: YouTube label + loading ring / uploader + duration
+            let pill_r = Rect::from_min_size(pos2(x0, meta_cy - 7.0), vec2(46.0, 14.0));
+            ui.painter().rect_filled(
+                pill_r,
+                CornerRadius::same(4),
+                mk::blend(p.bg_card, yt_red, 0.16),
+            );
+            ui.painter().text(
+                pill_r.center(),
+                Align2::CENTER_CENTER,
+                "YouTube",
+                FontId::new(9.0, tokens::typography::semibold_family()),
+                yt_red,
+            );
+            let mut mx = pill_r.max.x + 8.0;
+            if snapshot.loading || snapshot.starting {
+                let c = pos2(mx + 6.0, meta_cy);
+                let t = ui.input(|i| i.time) as f32;
+                let rot = t * 3.4;
+                let sweep = 0.75 + 1.85 * (0.5 + 0.5 * (t * 2.4).sin());
+                let mut pts = Vec::with_capacity(18);
+                for i in 0..=17 {
+                    let a = rot + sweep * (i as f32 / 17.0);
+                    pts.push(pos2(c.x + 5.0 * a.cos(), c.y + 5.0 * a.sin()));
+                }
+                ui.painter().add(egui::Shape::line(pts, Stroke::new(1.8, p.accent_strong)));
+                ui.ctx().request_repaint();
+                mx += 18.0;
+            }
+            if let Some(err) = &snapshot.error {
+                let meta_clip = Rect::from_min_max(
+                    pos2(mx, meta_cy - 8.0),
+                    pos2((actions_x - 8.0).max(mx + 20.0), meta_cy + 8.0),
+                );
+                ui.painter().with_clip_rect(meta_clip).text(
+                    pos2(mx, meta_cy),
+                    Align2::LEFT_CENTER,
+                    err,
+                    FontId::proportional(10.0),
+                    p.status_error,
+                );
+            } else if !snapshot.uploader.is_empty() || snapshot.duration > 0 || has_hist {
+                let dur_s = if snapshot.duration > 0 {
+                    format!(" · {}", fmt_duration(snapshot.duration))
+                } else {
+                    String::new()
+                };
+                let hist_s = if has_hist {
+                    format!(" · {} files", snapshot.history.len())
+                } else {
+                    String::new()
+                };
+                let meta_s = format!(
+                    "{}{}{}",
+                    crate::rtl::visual(&snapshot.uploader),
+                    dur_s,
+                    hist_s
+                );
+                let meta_clip = Rect::from_min_max(
+                    pos2(mx, meta_cy - 8.0),
+                    pos2((actions_x - 8.0).max(mx + 20.0), meta_cy + 8.0),
+                );
+                ui.painter().with_clip_rect(meta_clip).text(
+                    pos2(mx, meta_cy),
+                    Align2::LEFT_CENTER,
+                    meta_s.trim_start_matches(" · "),
+                    FontId::proportional(10.0),
+                    p.text_muted,
+                );
+            }
+
+            // Right-aligned 26×26 action wells (expand + checklist + refresh + remove)
+            let act_rect = Rect::from_min_size(pos2(actions_x, row_cy - 13.0), vec2(actions_w, 26.0));
+            let mut act_ui = ui.new_child(egui::UiBuilder::new().max_rect(act_rect));
+            act_ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                if icon_well(ui, "expand_more", "Expand card", p.accent_strong, &p) {
+                    expanded = true;
+                    ui.data_mut(|d| d.insert_temp(expand_id, expanded));
+                }
+                if icon_well(ui, "checklist", "Select formats to download", p.accent_strong, &p) {
+                    want_open_batch = true;
+                }
+                if icon_well(ui, "refresh", "Re-scan formats", p.text, &p) {
+                    want_refresh = true;
+                }
+                if icon_well(ui, "close", "Remove YouTube card", p.status_error, &p) {
+                    want_remove = true;
+                }
+            });
+
+            ui.data_mut(|d| d.insert_temp(rect_id, slot_rect));
+            if let Some(ref br) = bg_resp {
+                crate::github_ui::gh_card_ripple(ui, card_id, card_rect, br, p.accent);
+            }
+        } else {
+            let vis_hist = if has_hist { snapshot.history.len().min(5) } else { 0 };
+            let hist_row_h = 28.0_f32;
+            let hist_gap = 4.0_f32;
+            let container_fill = mk::blend(p.bg_card, yt_red, if card_hovered { 0.06 } else { 0.03 });
+            let container_border = if is_drop_hover {
+                p.accent
+            } else if card_hovered {
+                mk::blend(p.border, yt_red, 0.34)
+            } else {
+                mk::blend(p.border, yt_red, 0.20)
+            };
+            let container_border = if press > 0.0 {
+                mk::blend(container_border, p.accent, 0.45 * press)
+            } else {
+                container_border
+            };
+
+            let frame_resp = Frame::new()
+                .fill(container_fill)
+                .stroke(Stroke::new(1.0, container_border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    let inner_w = (w - 26.0).max(200.0);
+                    ui.set_min_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+
+                    // Row 1: Title / live progress bar + YouTube pill + spinner + uploader/duration | collapse + action icons
+                    ui.horizontal(|ui| {
+                        let actions_w = 112.0;
+                        let left_w = (inner_w - actions_w - 12.0).max(160.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(left_w, 26.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                                let box_w = (left_w * 0.50).clamp(150.0, 300.0);
+                                let box_h = 24.0;
+                                if let Some(ref vm) = active_vm {
+                                    let cr = ui.visuals().widgets.inactive.corner_radius;
+                                    let (box_rect, box_resp) = ui.allocate_exact_size(
+                                        vec2(box_w, box_h),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        box_rect,
+                                        cr,
+                                        ui.visuals().widgets.inactive.bg_fill,
+                                    );
+                                    ui.painter().rect_stroke(
+                                        box_rect,
+                                        cr,
+                                        Stroke::new(1.0, p.border),
+                                        StrokeKind::Inside,
+                                    );
+                                    paint_yt_progress(
+                                        ui,
+                                        box_rect,
+                                        card_id,
+                                        vm,
+                                        &p,
+                                        &mut want_toggle_pause,
+                                        &mut want_cancel_dl,
+                                    );
+                                    box_resp.on_hover_text(disp_title.as_str());
+                                } else {
+                                    let tf = FontId::new(12.5, tokens::typography::semibold_family());
+                                    let shaped_title = crate::rtl::truncate(&disp_title, |s| {
+                                        ui.painter()
+                                            .layout_no_wrap(s.to_owned(), tf.clone(), p.text)
+                                            .size()
+                                            .x
+                                            <= box_w
+                                    });
+                                    let lbl_resp = ui.add_sized(
+                                        vec2(box_w, box_h),
+                                        egui::Label::new(
+                                            egui::RichText::new(shaped_title)
+                                                .size(12.5)
+                                                .strong()
+                                                .color(p.text),
+                                        )
+                                        .selectable(false),
+                                    );
+                                    if disp_title.len() > 24 {
+                                        lbl_resp.on_hover_text(crate::rtl::visual(&disp_title));
+                                    }
+                                }
+
+                                let yt_bg = mk::blend(p.bg_card, yt_red, 0.16);
+                                let (pr, _) = ui.allocate_exact_size(vec2(48.0, 17.0), Sense::hover());
+                                ui.painter().rect_filled(pr, CornerRadius::same(99), yt_bg);
+                                ui.painter().text(
+                                    pr.center(),
+                                    Align2::CENTER_CENTER,
+                                    "YouTube",
+                                    FontId::new(9.5, tokens::typography::semibold_family()),
+                                    yt_red,
+                                );
+
+                                if snapshot.loading || snapshot.starting {
+                                    let (rr, _) =
+                                        ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                    let t = ui.input(|i| i.time) as f32;
+                                    let rot = t * 3.4;
+                                    let sweep = 0.75 + 1.85 * (0.5 + 0.5 * (t * 2.4).sin());
+                                    let mut pts = Vec::with_capacity(18);
+                                    for i in 0..=17 {
+                                        let a = rot + sweep * (i as f32 / 17.0);
+                                        pts.push(pos2(
+                                            rr.center().x + 5.5 * a.cos(),
+                                            rr.center().y + 5.5 * a.sin(),
+                                        ));
+                                    }
+                                    ui.painter().add(egui::Shape::line(
+                                        pts,
+                                        Stroke::new(2.0, p.accent_strong),
+                                    ));
+                                    ui.ctx().request_repaint();
+                                }
+
+                                if !snapshot.uploader.is_empty() || snapshot.duration > 0 {
+                                    let dur_s = if snapshot.duration > 0 {
+                                        format!(" · {}", fmt_duration(snapshot.duration))
+                                    } else {
+                                        String::new()
+                                    };
+                                    let meta_s = format!(
+                                        "{}{}",
+                                        crate::rtl::visual(&snapshot.uploader),
+                                        dur_s
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(meta_s)
+                                                .size(11.0)
+                                                .color(p.text_muted),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                            },
+                        );
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                            if icon_well(ui, "close", "Remove YouTube card", p.status_error, &p) {
+                                want_remove = true;
+                            }
+                            if icon_well(ui, "refresh", "Re-scan formats", p.text, &p) {
+                                want_refresh = true;
+                            }
+                            if icon_well(
+                                ui,
+                                "checklist",
+                                "Select formats to download",
+                                p.accent_strong,
+                                &p,
+                            ) {
+                                want_open_batch = true;
+                            }
+                            if icon_well(ui, "expand_less", "Collapse card", p.accent_strong, &p) {
+                                expanded = false;
+                                ui.data_mut(|d| d.insert_temp(expand_id, expanded));
+                            }
+                        });
+                    });
+
+                    // Row 2: Browser cookie pill + Quality dropdown + Download button + Open folder button
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                        let row_h = 24.0_f32;
+                        let is_ff = snapshot.browser == "firefox";
+                        let (br, bresp) = ui.allocate_exact_size(vec2(62.0, row_h), Sense::click());
+                        let bbg = if bresp.hovered() {
+                            mk::blend(p.bg_card, p.accent, 0.18)
+                        } else {
+                            p.bg_surface
+                        };
+                        ui.painter().rect_filled(br, CornerRadius::same(7), bbg);
+                        ui.painter().rect_stroke(
+                            br,
+                            CornerRadius::same(7),
+                            Stroke::new(1.0, p.border),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            br.center(),
+                            Align2::CENTER_CENTER,
+                            if is_ff { "Firefox" } else { "Chrome" },
+                            FontId::new(10.5, tokens::typography::semibold_family()),
+                            p.text,
+                        );
+                        if bresp.clicked() {
+                            want_toggle_browser = true;
+                        }
+                        bresp.on_hover_text("Click to switch browser cookies & re-scan");
+
+                        let visible = snapshot.visible_formats();
+                        let cur_label = snapshot
+                            .formats
+                            .get(snapshot.selected_format_idx)
+                            .map(|f| f.label.clone())
+                            .unwrap_or_else(|| "Best quality".to_owned());
+                        let fmt_w = (inner_w - 62.0 - 6.0 - 26.0 - 6.0 - 32.0).clamp(110.0, 230.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(fmt_w, row_h),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                egui::ComboBox::from_id_salt(("yt-fmt-c", card_id))
+                                    .selected_text(
+                                        egui::RichText::new(cur_label).size(11.5).color(p.text),
+                                    )
+                                    .width(fmt_w)
+                                    .show_ui(ui, |ui| {
+                                        for (idx, fmt) in visible {
+                                            let sz = fmt
+                                                .filesize
+                                                .map(|b| format!(" · {}", fmt_bytes(b)))
+                                                .unwrap_or_default();
+                                            let row_txt = format!("{}{}", fmt.label, sz);
+                                            if ui
+                                                .selectable_label(
+                                                    idx == snapshot.selected_format_idx,
+                                                    row_txt,
+                                                )
+                                                .clicked()
+                                            {
+                                                new_format_idx = Some(idx);
+                                            }
+                                        }
+                                    });
+                            },
+                        );
+
+                        let busy = active_vm.is_some() || snapshot.starting;
+                        let (dl_r, dl_resp) = ui.allocate_exact_size(vec2(26.0, row_h), Sense::click());
+                        let dl_bg = if busy {
+                            mk::blend(p.bg_card, p.accent, 0.08)
+                        } else if dl_resp.hovered() {
+                            p.accent_strong
+                        } else {
+                            p.accent
+                        };
+                        ui.painter().rect_filled(dl_r, CornerRadius::same(7), dl_bg);
+                        mi::paint_centered(
+                            ui.painter(),
+                            dl_r.center(),
+                            if busy { "hourglass_top" } else { "download" },
+                            15.0,
+                            Color32::WHITE,
+                        );
+                        if dl_resp.clicked() && !busy {
+                            want_download = true;
+                        }
+                        dl_resp.on_hover_text("Download selected format");
+
+                        if let Some(first_ok) =
+                            snapshot.history.iter().find(|h| h.ok && !h.path.is_empty())
+                        {
+                            let (fr, fresp) = ui.allocate_exact_size(vec2(26.0, row_h), Sense::click());
+                            let fbg = if fresp.hovered() {
+                                mk::blend(p.bg_card, p.accent, 0.20)
+                            } else {
+                                p.bg_surface
+                            };
+                            ui.painter().rect_filled(fr, CornerRadius::same(7), fbg);
+                            ui.painter().rect_stroke(
+                                fr,
+                                CornerRadius::same(7),
+                                Stroke::new(1.0, p.border),
+                                StrokeKind::Inside,
+                            );
+                            mi::paint_centered(
+                                ui.painter(),
+                                fr.center(),
+                                "folder_open",
+                                14.0,
+                                p.text,
+                            );
+                            if fresp.clicked() {
+                                open_folder_path = Some(first_ok.path.clone());
+                            }
+                            fresp.on_hover_text("Open download folder");
+                        }
+
+                        if let Some(err) = &snapshot.error {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(err).size(11.0).color(p.status_error),
+                                )
+                                .truncate(),
+                            );
+                        }
+                    });
+
+                    // History underneath like group child cards
+                    if vis_hist > 0 {
+                        ui.add_space(4.0);
+                        let scroll_h = vis_hist as f32 * hist_row_h + (vis_hist as f32 - 1.0) * hist_gap;
+                        let hist_key = egui::Id::unique(("yt-hist-as", card_id));
+                        let mut sa = ScrollArea::vertical()
+                            .id_salt(("yt-hist-c", card_id))
+                            .max_height(scroll_h)
+                            .auto_shrink([false, true]);
+                        if let Some(y) = crate::github_ui::take_hist_autoscroll_y(ui.ctx(), hist_key) {
+                            sa = sa.vertical_scroll_offset(y);
+                        }
+                        let sa_out = sa
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = vec2(0.0, hist_gap);
+                                for (hidx, item) in snapshot.history.iter().enumerate() {
+                                    let row_w = ui.available_width();
+                                    let (row_r, row_resp) =
+                                        ui.allocate_exact_size(vec2(row_w, hist_row_h), Sense::click());
+                                    let hov_t = ui.ctx().animate_bool_with_time(
+                                        egui::Id::unique(("yt-chrow", card_id, hidx)),
+                                        row_resp.hovered(),
+                                        0.14,
+                                    );
+                                    let row_bg = if hov_t > 0.01 {
+                                        mk::blend(p.bg_card, p.accent, 0.10 * hov_t)
+                                    } else {
+                                        p.bg_card
+                                    };
+                                    let row_bd = if hov_t > 0.01 {
+                                        mk::blend(p.border, p.accent, 0.25 * hov_t)
+                                    } else {
+                                        p.border
+                                    };
+                                    ui.painter().rect_filled(row_r, CornerRadius::same(6), row_bg);
+                                    ui.painter().rect_stroke(
+                                        row_r,
+                                        CornerRadius::same(6),
+                                        Stroke::new(1.0, row_bd),
+                                        StrokeKind::Inside,
+                                    );
+                                    crate::github_ui::gh_card_ripple(
+                                        ui,
+                                        &format!("{card_id}-ch-{hidx}"),
+                                        row_r,
+                                        &row_resp,
+                                        p.accent,
+                                    );
+
+                                    let tag_r = Rect::from_min_size(
+                                        pos2(row_r.min.x + 8.0, row_r.center().y - 7.5),
+                                        vec2(26.0, 15.0),
+                                    );
+                                    ui.painter().rect_filled(
+                                        tag_r,
+                                        CornerRadius::same(99),
+                                        mk::blend(p.bg_card, p.status_complete, 0.14),
+                                    );
+                                    ui.painter().text(
+                                        tag_r.center(),
+                                        Align2::CENTER_CENTER,
+                                        "VID",
+                                        FontId::new(9.0, tokens::typography::semibold_family()),
+                                        p.status_complete,
+                                    );
+
+                                    let size_s = if item.ok && item.size > 0 {
+                                        fmt_bytes(item.size)
+                                    } else if !item.ok {
+                                        "Failed".to_owned()
+                                    } else {
+                                        String::new()
+                                    };
+                                    let sf = FontId::proportional(10.5);
+                                    let sw = if size_s.is_empty() {
+                                        0.0
+                                    } else {
+                                        ui.painter()
+                                            .layout_no_wrap(size_s.clone(), sf.clone(), p.text_dim)
+                                            .size()
+                                            .x
+                                            + 12.0
+                                    };
+                                    if !size_s.is_empty() {
+                                        ui.painter().text(
+                                            pos2(row_r.max.x - 8.0, row_r.center().y),
+                                            Align2::RIGHT_CENTER,
+                                            size_s,
+                                            sf,
+                                            if item.ok { p.text_dim } else { p.status_error },
+                                        );
+                                    }
+                                    let name_x = tag_r.max.x + 8.0;
+                                    let name_max = (row_r.max.x - 8.0 - sw - name_x).max(40.0);
+                                    let name_clip = Rect::from_min_max(
+                                        pos2(name_x, row_r.min.y),
+                                        pos2(name_x + name_max, row_r.max.y),
+                                    );
+                                    ui.painter().with_clip_rect(name_clip).text(
+                                        pos2(name_x, row_r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        crate::rtl::visual(&item.filename),
+                                        FontId::proportional(11.0),
+                                        if item.ok { p.text } else { p.status_error },
+                                    );
+                                    if row_resp.double_clicked() && item.ok && !item.path.is_empty() {
+                                        open_folder_path = Some(item.path.clone());
+                                    }
+                                    crate::github_ui::history_hover_tooltip(
+                                        ui,
+                                        row_resp,
+                                        ("yt-chist-hov", card_id, hidx),
+                                        &item.filename,
+                                        item.ok && !item.path.is_empty(),
+                                    );
+                                }
+                            });
+                        if crate::github_ui::apply_hist_autoscroll(
+                            ui.ctx(),
+                            hist_key,
+                            sa_out.state,
+                            sa_out.content_size.y,
+                            sa_out.inner_rect.height(),
+                            sa_out.inner_rect,
+                        ) || (ui.rect_contains_pointer(sa_out.inner_rect)
+                            && snapshot.history.len() > vis_hist)
+                        {
+                            ui.ctx().input_mut(|i| {
+                                i.smooth_scroll_delta = egui::Vec2::ZERO;
+                            });
+                        }
+                    }
+                });
+            let slot_rect = frame_resp.response.rect;
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_card_rect").with(card_id), slot_rect));
+            ui.data_mut(|d| d.insert_temp(rect_id, slot_rect));
+            if let Some(ref br) = bg_resp {
+                crate::github_ui::gh_card_ripple(ui, card_id, slot_rect, br, p.accent);
+            }
+        }
+    } else {
     let (slot_rect, _) = ui.allocate_exact_size(vec2(w, 120.6), Sense::hover());
     ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_card_rect").with(card_id), slot_rect));
     let lift_y = if is_being_dragged {
@@ -731,8 +1359,8 @@ pub fn draw_single_youtube_card(
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
-                ui.set_min_width((w - 24.0).max(200.0));
-                ui.set_max_width((w - 24.0).max(200.0));
+                ui.set_min_width((w - 26.0).max(200.0));
+                ui.set_max_width((w - 26.0).max(200.0));
                 ui.set_min_height(94.6);
                 ui.set_max_height(94.6);
 
@@ -755,7 +1383,12 @@ pub fn draw_single_youtube_card(
                             ui.add_space(3.3);
                             let (th_rect, _) =
                                 ui.allocate_exact_size(vec2(88.0, 88.0), Sense::hover());
-                            draw_thumbnail(ui, th_rect, &snapshot.thumbnail_url, 10, &p);
+                            let thumb = if state.settings.performance_mode {
+                                ""
+                            } else {
+                                snapshot.thumbnail_url.as_str()
+                            };
+                            draw_thumbnail(ui, th_rect, thumb, 10, &p);
                         },
                     );
                     ui.add_space(6.0);
@@ -1088,10 +1721,15 @@ pub fn draw_single_youtube_card(
                                         ui.set_max_width(hist_w);
                                         ui.set_max_height(94.6);
                                         if !snapshot.history.is_empty() {
-                                            ScrollArea::vertical()
+                                            let hist_key = egui::Id::unique(("yt-hist-as", card_id));
+                                            let mut sa = ScrollArea::vertical()
                                                 .id_salt(("yt-hist", card_id))
                                                 .max_height(92.0)
-                                                .auto_shrink([false, true])
+                                                .auto_shrink([false, true]);
+                                            if let Some(y) = crate::github_ui::take_hist_autoscroll_y(ui.ctx(), hist_key) {
+                                                sa = sa.vertical_scroll_offset(y);
+                                            }
+                                            let sa_out = sa
                                                 .show(ui, |ui| {
                                                     ui.spacing_mut().item_spacing =
                                                         vec2(4.0, 3.0);
@@ -1159,7 +1797,7 @@ pub fn draw_single_youtube_card(
                                                             .text(
                                                                 pos2(name_x, row_r.center().y),
                                                                 Align2::LEFT_CENTER,
-                                                                &item.filename,
+                                                                crate::rtl::visual(&item.filename),
                                                                 FontId::proportional(10.5),
                                                                 if hov_t > 0.3 {
                                                                     p.text
@@ -1174,13 +1812,23 @@ pub fn draw_single_youtube_card(
                                                             open_folder_path =
                                                                 Some(item.path.clone());
                                                         }
-                                                        if item.ok && !item.path.is_empty() {
-                                                            row_resp.on_hover_text(
-                                                                "Double-click to open folder",
-                                                            );
-                                                        }
+                                                        crate::github_ui::history_hover_tooltip(
+                                                            ui,
+                                                            row_resp,
+                                                            ("yt-hist-hov", card_id, hidx),
+                                                            &item.filename,
+                                                            item.ok && !item.path.is_empty(),
+                                                        );
                                                     }
                                                 });
+                                            let _ = crate::github_ui::apply_hist_autoscroll(
+                                                ui.ctx(),
+                                                hist_key,
+                                                sa_out.state,
+                                                sa_out.content_size.y,
+                                                sa_out.inner_rect.height(),
+                                                sa_out.inner_rect,
+                                            );
                                         }
                                     },
                                 )
@@ -1202,6 +1850,7 @@ pub fn draw_single_youtube_card(
     if let Some(ref br) = bg_resp {
         crate::github_ui::gh_card_ripple(ui, card_id, card_rect, br, p.accent);
     }
+    } // end if !state.view_compact
 
     if let Some(idx) = new_format_idx {
         if let Some(card) = state.youtube_cards.iter_mut().find(|c| c.id == card_id) {
@@ -1230,14 +1879,20 @@ pub fn draw_single_youtube_card(
         if let Some(ref vm) = active_vm {
             let gid = vm.gid.clone();
             let is_paused = vm.status == crate::state::Status::Paused;
-            ctx.run(move |app| async move {
-                if is_paused {
-                    let _ = moonhunt_core::ytdlp::resume_yt_download(app, gid).await;
-                } else {
+            if is_paused {
+                let cid = card_id.to_owned();
+                ctx.emit("yt-card-dl-started", move |app| async move {
+                    match moonhunt_core::ytdlp::resume_yt_download(app, gid).await {
+                        Ok(new_gid) => Ok(serde_json::json!({ "id": cid, "ok": true, "gid": new_gid })),
+                        Err(err) => Ok(serde_json::json!({ "id": cid, "ok": false, "error": err })),
+                    }
+                });
+            } else {
+                ctx.run(move |app| async move {
                     let _ = moonhunt_core::ytdlp::pause_yt_download(app, gid);
-                }
-                Ok(String::new())
-            });
+                    Ok(String::new())
+                });
+            }
         }
     }
     if want_cancel_dl {

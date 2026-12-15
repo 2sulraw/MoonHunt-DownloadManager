@@ -1,6 +1,6 @@
 # Maintainer: MoonHunt Contributors
 pkgname=moonhunt
-pkgver=0.0.8
+pkgver=0.0.9
 pkgrel=1
 pkgdesc="MoonHunt download manager (native Rust/egui)"
 arch=('x86_64')

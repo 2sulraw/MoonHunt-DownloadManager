@@ -2371,7 +2371,7 @@ dependencies = [
 
 [[package]]
 name = "moonhunt"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "eframe",
  "egui",
@@ -2386,7 +2386,7 @@ dependencies = [
 
 [[package]]
 name = "moonhunt-core"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "arboard",
  "base64 0.22.1",

@@ -429,8 +429,8 @@ fn control_download(app: &crate::ctx::AppHandle, gid: String, action: String) ->
 
     let aria2_result = rt.block_on(async {
         match action.as_str() {
-            "pause" => crate::aria2::pause_download(gid.clone()).await,
-            "resume" => crate::aria2::resume_download(gid.clone()).await,
+            "pause" => crate::aria2::pause_download(app.clone(), gid.clone()).await,
+            "resume" => crate::aria2::resume_download(app.clone(), gid.clone()).await,
             _ => crate::aria2::remove_download(app.clone(), gid.clone()).await,
         }
     });

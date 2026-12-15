@@ -501,7 +501,14 @@ fn short_detail(stderr: &str) -> String {
     if t.len() <= MAX {
         t.to_string()
     } else {
-        format!("{}â€¦", t[..MAX].trim())
+        let mut end = 0;
+        for (idx, ch) in t.char_indices() {
+            if idx + ch.len_utf8() > MAX {
+                break;
+            }
+            end = idx + ch.len_utf8();
+        }
+        format!("{}…", t[..end].trim())
     }
 }
 
@@ -642,13 +649,14 @@ fn collect_http_headers(meta: &Value, ytdlp_token: &str, page_url: &str) -> Vec<
 /// stem (yt-dlp rewrote the title). Non-recursive (top level only) to stay
 /// cheap on huge download folders.
 fn find_best_filename_match(dir: &Path, predicted: &str) -> Option<PathBuf> {
-    let want_stem = predicted
+    let base = predicted
         .rsplit(['/', '\\'])
         .next()
-        .unwrap_or(predicted)
+        .unwrap_or(predicted);
+    let want_stem = base
         .rfind('.')
-        .map(|i| predicted[..i].to_lowercase())
-        .unwrap_or_else(|| predicted.to_lowercase());
+        .map(|i| base[..i].to_lowercase())
+        .unwrap_or_else(|| base.to_lowercase());
     let want_key: String = want_stem.chars().filter(|c| c.is_alphanumeric()).collect();
     let mut key_hit: Option<PathBuf> = None;
     let entries = std::fs::read_dir(dir).ok()?;
@@ -2080,8 +2088,32 @@ pub async fn add_yt_download(
     // Prepare yt-dlp args
     let mut args: Vec<String> = Vec::new();
 
-    // Output template (use forward slashes for yt-dlp)
-    let out_template = format!("{}/%(title)s.%(ext)s", download_dir.replace('\\', "/"));
+    // Output template with quality tag in the filename (use forward slashes for yt-dlp)
+    let quality_tag = if format.eq_ignore_ascii_case("mp3")
+        || (has_video == Some(false) && has_audio == Some(true))
+    {
+        if format.eq_ignore_ascii_case("mp3") {
+            "MP3".to_string()
+        } else {
+            "Audio".to_string()
+        }
+    } else if let Some(ref q) = orig_quality {
+        let qt = q.trim();
+        if let Some((_, h)) = qt.split_once('x') {
+            format!("{}p", h.trim_end_matches('p'))
+        } else if !qt.is_empty() && qt != "audio only" {
+            qt.to_string()
+        } else {
+            "%(height)sp".to_string()
+        }
+    } else {
+        "%(height)sp".to_string()
+    };
+    let out_template = format!(
+        "{}/%(title)s [{}].%(ext)s",
+        download_dir.replace('\\', "/"),
+        quality_tag
+    );
     args.push("-o".to_string());
     args.push(out_template);
     // Ask yt-dlp to report its real final path (after move/post-processing)
@@ -2259,12 +2291,26 @@ pub async fn add_yt_download(
         println!("[*] Using browser for cookies: {}", selected_browser);
     }
 
-    // Request headers to avoid YouTube throttling + impersonate Chrome so
-    // bot-detection doesn't reset the connection (10054/10061).
+    // Request headers to avoid YouTube throttling + impersonate Chrome when
+    // the resolved yt-dlp binary supports curl_cffi impersonation.
+    let can_impersonate = yt_dlp_bin_path(&app)
+        .map(|b| impersonate_available(&b))
+        .unwrap_or(false);
     args.push("--user-agent".to_string());
     args.push("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36".to_string());
-    args.push("--impersonate".to_string());
-    args.push("chrome".to_string());
+    if can_impersonate {
+        args.push("--impersonate".to_string());
+        args.push("chrome".to_string());
+    }
+
+    // Respect global download speed limit for direct yt-dlp transfers.
+    if let Ok(settings) = app.state().proxy_settings.lock() {
+        let limit_kb = settings.global_max_download_speed();
+        if limit_kb > 0 {
+            args.push("--limit-rate".to_string());
+            args.push(format!("{}K", limit_kb));
+        }
+    }
 
     // Retry logic for 429 errors (too many requests)
     args.push("--socket-timeout".to_string());
@@ -2290,12 +2336,15 @@ pub async fn add_yt_download(
 
     // Generate a short unique token to tag aria2 requests started by yt-dlp.
     // ponytail: timestamp token avoids adding deps like uuid.
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+    static YT_GID_SEQ: AtomicU64 = AtomicU64::new(1);
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis();
-    let ytdlp_token = format!("mh-{}", ts);
+    let seq = YT_GID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ytdlp_token = format!("mh-{}-{}", ts, seq);
     println!("[*] yt-dlp aria2 token: {}", ytdlp_token);
 
     // Force progress output onto separate lines so BufReader can stream
@@ -2347,8 +2396,10 @@ pub async fn add_yt_download(
     }
     meta_args.push("--user-agent".to_string());
     meta_args.push("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36".to_string());
-    meta_args.push("--impersonate".to_string());
-    meta_args.push("chrome".to_string());
+    if can_impersonate {
+        meta_args.push("--impersonate".to_string());
+        meta_args.push("chrome".to_string());
+    }
     push_yt_runtime_args(&mut meta_args, &app)?;
     push_yt_proxy_args(&mut meta_args, &app)?;
     meta_args.push(url.clone());
@@ -2519,7 +2570,7 @@ pub async fn add_yt_download(
                 .unwrap_or(false);
 
             if best_quality || has_separate_streams || format_id.is_some() {
-                let gid = format!("yt-dlp-direct-{}", ts);
+                let gid = format!("yt-dlp-direct-{}-{}", ts, seq);
                 // State the real requested quality â€” the old message always
                 // said "best quality" no matter what was picked.
                 let mut reasons: Vec<&str> = Vec::new();

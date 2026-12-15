@@ -921,6 +921,22 @@ fn clear_list(state: &mut UiState, ctx: &Ctx) {
             .filter_map(|d| d.get("gid").and_then(|v| v.as_str()).map(str::to_owned))
             .collect();
         for gid in gids {
+            if gid.starts_with("yt-dlp-direct-") {
+                let is_live_yt = app
+                    .state()
+                    .active_yt_downloads
+                    .lock()
+                    .map(|m| m.contains_key(&gid))
+                    .unwrap_or(false);
+                if !is_live_yt {
+                    skipped += 1;
+                    continue;
+                }
+                if moonhunt_core::ytdlp::cancel_yt_download(app.clone(), gid).is_ok() {
+                    stopped += 1;
+                }
+                continue;
+            }
             if !active.contains(&gid) {
                 skipped += 1;
                 continue;

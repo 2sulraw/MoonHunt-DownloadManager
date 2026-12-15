@@ -46,10 +46,65 @@ pub fn tick(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx) {
 
     // A queued request opens the dialog (`.openDialog(url, filename, '', …)`).
     if let Some(p) = state.pendings.first().cloned() {
-        state.add_url = p.url;
-        state.nd_filename = p.filename;
-        // Extension cookies/UA follow the dialog to `add_download`.
-        state.nd_headers = p.headers;
+        let lower_url = p.url.trim().to_lowercase();
+        if lower_url.starts_with("magnet:") {
+            state.nd_torrent_tab = true;
+            state.nd_magnet = p.url;
+            state.add_url.clear();
+            state.nd_filename.clear();
+            state.nd_headers = None;
+        } else if moonhunt_core::aria2::is_torrent_url_or_name(&p.url, Some(&p.filename)) {
+            state.nd_torrent_tab = true;
+            state.nd_magnet.clear();
+            state.add_url = p.url.clone();
+            state.nd_filename = p.filename.clone();
+            state.nd_headers = p.headers.clone();
+            let url = p.url;
+            let fname = (!p.filename.trim().is_empty()).then_some(p.filename);
+            let headers = p.headers;
+            cctx.run(move |app| async move {
+                match moonhunt_core::aria2::fetch_torrent_to_temp(
+                    &app,
+                    &url,
+                    fname.as_deref(),
+                    headers.as_ref(),
+                    None,
+                )
+                .await
+                {
+                    Ok(Some(temp_path)) => {
+                        let path_str = temp_path.to_string_lossy().into_owned();
+                        let files = moonhunt_core::aria2::parse_torrent_files(path_str.clone()).ok();
+                        app.emit(
+                            "nd-fetched-torrent",
+                            serde_json::json!({
+                                "path": path_str,
+                                "files": files,
+                            }),
+                        );
+                    }
+                    Ok(None) => {
+                        app.emit(
+                            "nd-fetched-torrent",
+                            serde_json::json!({ "not_torrent": true }),
+                        );
+                    }
+                    Err(e) => {
+                        app.emit(
+                            "nd-fetched-torrent",
+                            serde_json::json!({ "error": e }),
+                        );
+                    }
+                }
+                Ok::<String, String>(String::new())
+            });
+        } else {
+            state.nd_torrent_tab = false;
+            state.add_url = p.url;
+            state.nd_filename = p.filename;
+            // Extension cookies/UA follow the dialog to `add_download`.
+            state.nd_headers = p.headers;
+        }
         state.nd_pasted = false;
         state.nd_autofill.clear();
         state.nd_pending = true;

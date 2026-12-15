@@ -40,9 +40,6 @@ pub(crate) fn resolve_aria2c_bin() -> Result<std::path::PathBuf, String> {
         exe_dir.join("aria2-moonhunt-x86_64-pc-windows-msvc.exe"),
         exe_dir.join("aria2-moonhunt.exe"),
         manifest_dir.join("binaries").join("aria2-moonhunt.exe"),
-        exe_dir.join("aria2c-x86_64-pc-windows-msvc.exe"),
-        exe_dir.join("aria2c.exe"),
-        manifest_dir.join("binaries").join("aria2c.exe"),
     ];
     #[cfg(target_os = "macos")]
     let candidates = [
@@ -129,23 +126,44 @@ fn build_aria2_args(
 
     let global_speed_limit = settings.global_max_download_speed();
     if global_speed_limit > 0 {
-        args.push(format!(
-            "--max-download-limit={}",
-            global_speed_limit * 1024
-        ));
+        let bytes = global_speed_limit as u64 * 1024;
+        args.push(format!("--max-overall-download-limit={}", bytes));
+        args.push(format!("--max-download-limit={}", bytes));
     } else {
+        args.push("--max-overall-download-limit=0".to_string());
         args.push("--max-download-limit=0".to_string());
     }
 
-    // NOTE: aria2c does NOT support socks5:// in --all-proxy â€” it crashes on startup.
-    // For SOCKS5 proxies, skip passing proxy to aria2 entirely; downloads will use
-    // the reqwest fallback which handles SOCKS5 natively via the system proxy.
-    // Only pass HTTP proxies to aria2.
-    if settings.proxy_type == "http" && !settings.proxy_host.is_empty() {
+    // aria2-moonhunt natively supports both http:// and socks5:// in --all-proxy
+    // (including BitTorrent TCP peer connections).
+    if (settings.proxy_type == "http" || settings.proxy_type == "socks5")
+        && !settings.proxy_host.is_empty()
+    {
         args.push(format!(
-            "--all-proxy=http://{}:{}",
-            settings.proxy_host, settings.proxy_port
+            "--all-proxy={}://{}:{}",
+            settings.proxy_type, settings.proxy_host, settings.proxy_port
         ));
+    }
+
+    // BitTorrent / Magnet settings: DHT + bootstrap nodes + PEX + LPD so
+    // magnet links can discover peers even without a working HTTP tracker.
+    let dht_on = settings.torrent_dht_enabled.unwrap_or(true);
+    args.push(format!("--enable-dht={}", dht_on));
+    if dht_on {
+        args.push("--enable-dht6=true".to_string());
+        args.push("--dht-entry-point=router.bittorrent.com:6881".to_string());
+        args.push("--dht-entry-point6=dht.transmissionbt.com:6881".to_string());
+    }
+    args.push("--bt-enable-lpd=true".to_string());
+    args.push("--enable-peer-exchange=true".to_string());
+    args.push("--bt-save-metadata=true".to_string());
+    args.push("--bt-load-saved-metadata=true".to_string());
+    if let Some(mc) = settings.torrent_max_connections {
+        args.push(format!("--bt-max-peers={}", mc.clamp(1, 128)));
+    }
+    if settings.torrent_upload_limit_enabled.unwrap_or(false) {
+        let up_kb = settings.torrent_upload_limit.unwrap_or(50);
+        args.push(format!("--max-overall-upload-limit={}", up_kb as u64 * 1024));
     }
 
     args

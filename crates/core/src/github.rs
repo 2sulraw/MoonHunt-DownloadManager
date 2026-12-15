@@ -789,14 +789,33 @@ pub async fn download_file_with_progress(
     filename: String,
     proxy_url: Option<String>,
 ) -> Result<String, String> {
-    let client = build_download_client(proxy_url.as_deref())?;
+    let emit_early_err = |err: String| -> Result<String, String> {
+        app.emit(
+            "gh-dl-done",
+            serde_json::json!({
+                "id": repo_id,
+                "slot": slot,
+                "ok": false,
+                "label": label,
+                "filename": filename,
+                "error": err,
+            }),
+        );
+        Err(err)
+    };
+    let client = match build_download_client(proxy_url.as_deref()) {
+        Ok(c) => c,
+        Err(e) => return emit_early_err(e),
+    };
     let dir = if save_dir.trim().is_empty() {
         crate::state::get_default_download_dir()
     } else {
         save_dir
     };
     let dir_path = Path::new(&dir);
-    std::fs::create_dir_all(dir_path).map_err(|e| format!("Failed to create folder: {e}"))?;
+    if let Err(e) = std::fs::create_dir_all(dir_path) {
+        return emit_early_err(format!("Failed to create folder: {e}"));
+    }
 
     // Avoid overwriting an existing file with the same name.
     let mut dest = dir_path.join(&filename);
@@ -924,6 +943,7 @@ pub async fn download_file_with_progress(
                 }
                 if let Err(e) = file.write_all(&bytes).await {
                     let err = format!("Write error: {e}");
+                    drop(file);
                     let _ = tokio::fs::remove_file(&dest).await;
                     app.emit(
                         "gh-dl-done",
@@ -968,6 +988,7 @@ pub async fn download_file_with_progress(
             }
             Err(e) => {
                 let err = format!("Stream error: {e}");
+                drop(file);
                 let _ = tokio::fs::remove_file(&dest).await;
                 app.emit(
                     "gh-dl-done",

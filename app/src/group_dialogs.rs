@@ -615,9 +615,10 @@ fn stepper(
         pos2(input.min.x + 4.0, input.center().y - line_h * 0.5),
         vec2(input.width() - 8.0, line_h),
     );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect).scope_id(tid), |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect).scope_id(tid.with("scope")), |ui| {
         ui.add(
             egui::TextEdit::singleline(text)
+                .id(tid)
                 .desired_width(text_rect.width())
                 .font(font)
                 .align(egui::Align2::CENTER_TOP)
@@ -1260,6 +1261,7 @@ fn form(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx, edit: bool) {
         state.g_dl_url.clear();
     }
     if want_close {
+        state.g_pending.clear();
         if edit {
             state.g_edit = None;
         } else {
@@ -1276,6 +1278,7 @@ fn form(state: &mut UiState, ctx: &egui::Context, cctx: &Ctx, edit: bool) {
     // Esc closes, Enter confirms (`@keyup.enter="confirmCreateGroup"`).
     if !state.g_dl_open {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            state.g_pending.clear();
             if edit {
                 state.g_edit = None;
             } else {
@@ -1298,9 +1301,9 @@ fn dl_value_bytes(text: &str, unit: usize) -> u64 {
     value.saturating_mul(unit_multiplier(unit))
 }
 
-/// Apply one group speed cap to its members (`applyGroupLimits`).
+/// Apply one group speed cap (or 0 to clear) to its members (`applyGroupLimits`).
 fn apply_limits(cctx: &Ctx, gids: Vec<String>, speed_kb: u64) {
-    if gids.is_empty() || speed_kb == 0 {
+    if gids.is_empty() {
         return;
     }
     let bytes = speed_kb.saturating_mul(1024);

@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 pub const APP_ID: &str = "com.werlos.moonhunt";
 pub const APP_NAME: &str = "MoonHunt";
 /// Current application version (drives the in-app updater).
-pub const APP_VERSION: &str = "0.0.8";
+pub const APP_VERSION: &str = "0.0.9";
 
 /// Event delivered to the UI thread: (event name, JSON payload).
 pub type Event = (String, serde_json::Value);
@@ -42,6 +42,11 @@ pub struct AppState {
     /// persists a `paused` row (instead of `error`) and exits; resume
     /// re-runs from the stored record and clears the entry.
     pub paused_yt_downloads: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// GIDs currently being retried via `aria2::reqwest_download` so the
+    /// poller does not treat them as orphans or overwrite them with stale DB errors.
+    pub active_reqwest_downloads: Arc<Mutex<std::collections::HashSet<String>>>,
+    pub paused_reqwest_downloads: Arc<Mutex<std::collections::HashSet<String>>>,
+    pub cancelled_reqwest_downloads: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl Default for AppState {
@@ -62,6 +67,9 @@ impl Default for AppState {
             cancelled_yt_scans: Arc::new(Mutex::new(std::collections::HashSet::new())),
             active_yt_downloads: Arc::new(Mutex::new(std::collections::HashMap::new())),
             paused_yt_downloads: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            active_reqwest_downloads: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            paused_reqwest_downloads: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            cancelled_reqwest_downloads: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
     }
 }

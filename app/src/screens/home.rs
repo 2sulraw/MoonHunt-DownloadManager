@@ -191,7 +191,7 @@ fn state_stat_counts(state: &UiState) -> (usize, usize, usize, usize, u64, usize
     let active = state
         .downloads
         .iter()
-        .filter(|d| d.status == Status::Active || d.status == Status::Waiting)
+        .filter(|d| matches!(d.status, Status::Active | Status::Seeding | Status::Waiting))
         .count();
     let completed = state
         .downloads
@@ -233,10 +233,16 @@ fn speed_card(state: &UiState, ui: &mut egui::Ui, max_w: f32) {
         .filter(|d| d.status == Status::Active || d.status == Status::Waiting)
         .map(|d| d.speed)
         .sum();
+    let up: u64 = state
+        .downloads
+        .iter()
+        .filter(|d| matches!(d.status, Status::Active | Status::Seeding))
+        .map(|d| d.upload_speed)
+        .sum();
     let active_n = state
         .downloads
         .iter()
-        .filter(|d| d.status == Status::Active)
+        .filter(|d| matches!(d.status, Status::Active | Status::Seeding))
         .count();
 
     // `.speed-row` inside padding 22 28: items gap 32, divider between.
@@ -254,9 +260,7 @@ fn speed_card(state: &UiState, ui: &mut egui::Ui, max_w: f32) {
         p.border,
     );
     x += 1.0 + 32.0;
-    // Old upload is hard-coded 0 B/s (aria2 stats have no upload).
-    speed_item(ui, x, row_cy, "arrow_upward", "0 B/s".into(), state.t("Upload"));
-    // (old app hard-codes upload = 0 B/s — aria2 stats expose no upload rate)
+    speed_item(ui, x, row_cy, "arrow_upward", format_speed(up), state.t("Upload"));
 
     // `.speed-sub`: 13px dim 6px below the row; measured glyph rows rel card
     // +78..82 → line top +75.5.
@@ -397,7 +401,7 @@ fn active_panel(state: &mut UiState, ui: &mut egui::Ui, max_w: f32) {
     let mut rows: Vec<&crate::state::DownloadVm> = state
         .downloads
         .iter()
-        .filter(|d| d.status == Status::Active || d.status == Status::Waiting)
+        .filter(|d| matches!(d.status, Status::Active | Status::Seeding | Status::Waiting))
         .collect();
     rows.sort_by(|a, b| {
         b.progress
@@ -493,11 +497,27 @@ fn active_item(ui: &egui::Ui, item: Rect, d: &crate::state::DownloadVm) {
     let name_x = item.min.x + ITEM_PAD_X;
     let name = ellipsize(ui, &d.filename, semibold(13.0), item.width() - 260.0);
     draw_text(ui, pos2(name_x, item.min.y + 14.0 + 6.0), Align2::LEFT_CENTER, &name, semibold(13.0), p.text);
-    let mut meta = format!("{} · {}", format_speed(d.speed), format_bytes(d.total));
-    if let Some(s) = d.remaining_seconds {
-        meta.push_str(&format!(" · {}", format_remaining(s)));
+    if d.status == Status::Seeding {
+        let prefix = "Seeding · ";
+        let pw = painter.layout_no_wrap(prefix.to_owned(), regular(11.0), p.text_dim).rect.width();
+        let meta_y = item.min.y + 31.0;
+        draw_text(ui, pos2(name_x, meta_y), Align2::LEFT_CENTER, prefix, regular(11.0), p.text_dim);
+        mi::paint_centered(
+            painter,
+            pos2(name_x + pw + 5.5, meta_y),
+            "arrow_upward",
+            12.0,
+            Status::Seeding.color(),
+        );
+        let rest = format!("{} · {}", format_speed(d.upload_speed), format_bytes(d.total));
+        draw_text(ui, pos2(name_x + pw + 13.0, meta_y), Align2::LEFT_CENTER, &rest, regular(11.0), p.text_dim);
+    } else {
+        let mut s = format!("{} · {}", format_speed(d.speed), format_bytes(d.total));
+        if let Some(rem) = d.remaining_seconds {
+            s.push_str(&format!(" · {}", format_remaining(rem)));
+        }
+        draw_text(ui, pos2(name_x, item.min.y + 31.0), Align2::LEFT_CENTER, &s, regular(11.0), p.text_dim);
     }
-    draw_text(ui, pos2(name_x, item.min.y + 31.0), Align2::LEFT_CENTER, &meta, regular(11.0), p.text_dim);
 
     // progress-track 120×6 r3 + fill; pct 36px right 12/700 dim.
     let track = Rect::from_min_size(
@@ -505,6 +525,19 @@ fn active_item(ui: &egui::Ui, item: Rect, d: &crate::state::DownloadVm) {
         vec2(120.0, 6.0),
     );
     painter.rect_filled(track, CornerRadius::same(3), p.bg_card_inset);
+    if d.progress > 0.0 {
+        let fill_w = track.width() * (d.progress / 100.0).clamp(0.0, 1.0);
+        let fill_c = if d.status == Status::Seeding {
+            Status::Seeding.color()
+        } else {
+            p.accent
+        };
+        painter.rect_filled(
+            Rect::from_min_size(track.min, vec2(fill_w, 6.0)),
+            CornerRadius::same(3),
+            fill_c,
+        );
+    }
     draw_text(
         ui,
         pos2(item.max.x - ITEM_PAD_X - 18.0, item.center().y),
@@ -614,11 +647,20 @@ fn activity_panel(state: &UiState, ui: &mut egui::Ui, max_w: f32) {
         } else {
             d.size_text.clone()
         };
+        let source_lbl = if d.is_magnet() {
+            "Magnet"
+        } else if d.is_torrent {
+            "Torrent"
+        } else if d.is_yt {
+            "YouTube"
+        } else {
+            "HTTP"
+        };
         draw_text(
             ui,
             pos2(name_x, item.min.y + 36.0),
             Align2::LEFT_CENTER,
-            &format!("{} · aria2", size_s),
+            &format!("{size_s} · {source_lbl}"),
             regular(11.0),
             p.text_dim,
         );
@@ -672,15 +714,21 @@ fn ago_text(state: &crate::state::UiState, ts: Option<i64>) -> String {
     let diff_min = (crate::state::chrono_now_ms() - ts) / 60_000;
     // Same frame `HomePage.vue#formatTime` uses: translate the sentence *with*
     // its `{n}` placeholder, splice the number in, then order it once.
+    let splice = |tmpl: &str, n: i64| -> String {
+        if tmpl.contains("{n}") {
+            tmpl.replace("{n}", &n.to_string())
+        } else {
+            format!("{n}{tmpl}")
+        }
+    };
     let logical = if diff_min < 1 {
         state.raw("Just now").to_owned()
     } else if diff_min < 60 {
-        state.raw("m ago").replace("{n}", &diff_min.to_string())
+        splice(state.raw("m ago"), diff_min)
     } else if diff_min < 60 * 24 {
-        state.raw("h ago").replace("{n}", &(diff_min / 60).to_string())
+        splice(state.raw("h ago"), diff_min / 60)
     } else {
-        state.raw("d ago")
-            .replace("{n}", &(diff_min / (60 * 24)).to_string())
+        splice(state.raw("d ago"), diff_min / (60 * 24))
     };
     state.t_of(&logical)
 }

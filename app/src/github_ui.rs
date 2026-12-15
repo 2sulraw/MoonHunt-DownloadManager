@@ -156,7 +156,7 @@ impl GitHubRepoCard {
             repo: s.repo,
             url: s.url,
             save_dir: s.save_dir,
-            loading: s.info.is_none(),
+            loading: false,
             error: None,
             info: s.info,
             selected_branch: s.selected_branch,
@@ -247,14 +247,11 @@ pub fn save_all(repos: &[GitHubRepoCard]) {
 }
 
 fn proxy_url_from_settings(s: &moonhunt_core::state::ProxySettings) -> Option<String> {
-    if s.proxy_host.trim().is_empty() || s.proxy_port == 0 {
+    let pt = s.proxy_type.trim();
+    if pt.eq_ignore_ascii_case("none") || s.proxy_host.trim().is_empty() || s.proxy_port == 0 {
         return None;
     }
-    let scheme = if s.proxy_type.trim().is_empty() {
-        "http"
-    } else {
-        s.proxy_type.trim()
-    };
+    let scheme = if pt.is_empty() { "http" } else { pt };
     if !s.proxy_user.is_empty() {
         Some(format!(
             "{scheme}://{}:{}@{}:{}",
@@ -894,6 +891,22 @@ pub fn draw_single_repo_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32
         state.drag_gid = None;
         crate::screens::downloads::drop_card(state, ctx, ui, repo_id, None);
     }
+    if bg_resp.as_ref().is_some_and(|r| r.secondary_clicked()) {
+        state.card_cm_open = true;
+        state.card_cm_kind = Some(crate::state::CardKind::GitHub);
+        state.card_cm_id = Some(repo_id.to_owned());
+        state.card_cm_pos = ui
+            .ctx()
+            .pointer_interact_pos()
+            .or_else(|| prev_rect.map(|r| r.center()))
+            .unwrap_or_else(|| egui::pos2(200.0, 200.0));
+    }
+    if state.focus_gid.as_deref() == Some(repo_id) {
+        state.focus_gid = None;
+        if let Some(r) = prev_rect {
+            ui.scroll_to_rect(r, Some(egui::Align::Center));
+        }
+    }
     let card_hovered = prev_rect
         .is_some_and(|r| ui.ctx().pointer_latest_pos().is_some_and(|q| r.contains(q)));
     let is_being_dragged = state.drag_gid.as_deref() == Some(repo_id);
@@ -930,6 +943,608 @@ pub fn draw_single_repo_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32
     }
 
     // Match DownloadListCard's exact `translateY(-1px)` on hover and `+1.6 * press` on click.
+    if state.view_compact {
+        const COMPACT_H: f32 = 48.0;
+        let expand_id = egui::Id::unique(("gh-compact-expanded", repo_id));
+        let mut expanded = ui.data(|d| d.get_temp::<bool>(expand_id)).unwrap_or(false);
+        let has_hist = !snapshot.history.is_empty();
+        let title_full = format!("{}/{}", snapshot.owner, snapshot.repo);
+        let downloading = snapshot.source_dl.is_some() || snapshot.release_dl.is_some();
+
+        if !expanded {
+            let (slot_rect, _) = ui.allocate_exact_size(vec2(w, COMPACT_H), Sense::hover());
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_card_rect").with(repo_id), slot_rect));
+            let lift_y = if is_being_dragged {
+                0.0
+            } else if card_hovered {
+                -1.0
+            } else {
+                0.0
+            } + 1.6 * press;
+            let card_rect = slot_rect.translate(vec2(0.0, lift_y));
+
+            ui.painter().rect_filled(card_rect, CornerRadius::same(8), p.bg_card);
+            ui.painter().rect_stroke(
+                card_rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
+            if is_being_dragged {
+                ui.painter().rect_filled(
+                    card_rect,
+                    CornerRadius::same(8),
+                    p.bg_surface.gamma_multiply(0.45),
+                );
+            }
+
+            let title_cy = card_rect.min.y + 15.5;
+            let meta_cy = card_rect.min.y + 33.5;
+            let row_cy = card_rect.min.y + 24.0;
+            let x0 = card_rect.min.x + 12.0;
+            let actions_w = 4.0 * 26.0 + 3.0 * 2.0;
+            let actions_x = card_rect.max.x - 12.0 - actions_w;
+            let text_max = (actions_x - 12.0 - x0).max(80.0);
+
+            if downloading {
+                let box_w = text_max.min(280.0);
+                let box_rect = Rect::from_min_size(pos2(x0, title_cy - 10.0), vec2(box_w, 20.0));
+                ui.painter().rect_filled(box_rect, CornerRadius::same(5), p.bg_surface);
+                ui.painter().rect_stroke(
+                    box_rect,
+                    CornerRadius::same(5),
+                    Stroke::new(1.0, p.border),
+                    StrokeKind::Inside,
+                );
+                paint_dropdown_progress(
+                    ui,
+                    box_rect,
+                    &snapshot.id,
+                    snapshot.source_dl.as_ref(),
+                    snapshot.release_dl.as_ref(),
+                    &p,
+                    &mut toggle_pause_slot,
+                    &mut cancel_slot,
+                );
+            } else {
+                let disp = if snapshot.selected_branch.is_empty() {
+                    title_full.clone()
+                } else {
+                    format!("{title_full} ({})", snapshot.selected_branch)
+                };
+                let tf = FontId::new(12.5, tokens::typography::semibold_family());
+                let mut clipped = disp.clone();
+                if ui.painter().layout_no_wrap(clipped.clone(), tf.clone(), p.text).size().x > text_max {
+                    while clipped.chars().count() > 3 {
+                        clipped.pop();
+                        let cand = format!("{clipped}...");
+                        if ui.painter().layout_no_wrap(cand.clone(), tf.clone(), p.text).size().x <= text_max {
+                            clipped = cand;
+                            break;
+                        }
+                    }
+                }
+                ui.painter().text(pos2(x0, title_cy), Align2::LEFT_CENTER, clipped, tf, p.text);
+            }
+
+            // Meta line: GitHub label + loading ring / stats
+            let pill_r = Rect::from_min_size(pos2(x0, meta_cy - 7.0), vec2(42.0, 14.0));
+            ui.painter().rect_filled(
+                pill_r,
+                CornerRadius::same(4),
+                mk::blend(p.bg_card, p.accent, 0.16),
+            );
+            ui.painter().text(
+                pill_r.center(),
+                Align2::CENTER_CENTER,
+                "GitHub",
+                FontId::new(9.0, tokens::typography::semibold_family()),
+                p.accent_strong,
+            );
+            let mut mx = pill_r.max.x + 8.0;
+            if snapshot.loading {
+                let c = pos2(mx + 6.0, meta_cy);
+                let t = ui.input(|i| i.time) as f32;
+                let rot = t * 3.4;
+                let sweep = 0.75 + 1.85 * (0.5 + 0.5 * (t * 2.4).sin());
+                let mut pts = Vec::with_capacity(18);
+                for i in 0..=17 {
+                    let a = rot + sweep * (i as f32 / 17.0);
+                    pts.push(pos2(c.x + 5.0 * a.cos(), c.y + 5.0 * a.sin()));
+                }
+                ui.painter().add(egui::Shape::line(pts, Stroke::new(1.8, p.accent_strong)));
+                ui.ctx().request_repaint();
+                mx += 18.0;
+            }
+            if let Some(info) = &snapshot.info {
+                let hist_s = if has_hist {
+                    format!(" · {} files", snapshot.history.len())
+                } else {
+                    String::new()
+                };
+                let stats_s = format!(
+                    "{} stars · {} forks · {}{}",
+                    format_count(info.stars),
+                    format_count(info.forks),
+                    info.language.as_deref().filter(|s| !s.is_empty()).unwrap_or("Repo"),
+                    hist_s,
+                );
+                let meta_clip = Rect::from_min_max(
+                    pos2(mx, meta_cy - 8.0),
+                    pos2((actions_x - 8.0).max(mx + 20.0), meta_cy + 8.0),
+                );
+                ui.painter().with_clip_rect(meta_clip).text(
+                    pos2(mx, meta_cy),
+                    Align2::LEFT_CENTER,
+                    stats_s,
+                    FontId::proportional(10.0),
+                    p.text_muted,
+                );
+            } else if let Some(err) = &snapshot.error {
+                let meta_clip = Rect::from_min_max(
+                    pos2(mx, meta_cy - 8.0),
+                    pos2((actions_x - 8.0).max(mx + 20.0), meta_cy + 8.0),
+                );
+                ui.painter().with_clip_rect(meta_clip).text(
+                    pos2(mx, meta_cy),
+                    Align2::LEFT_CENTER,
+                    err,
+                    FontId::proportional(10.0),
+                    p.status_error,
+                );
+            }
+
+            // Right-aligned 26×26 action wells (expand + checklist + refresh + remove)
+            let act_rect = Rect::from_min_size(pos2(actions_x, row_cy - 13.0), vec2(actions_w, 26.0));
+            let mut act_ui = ui.new_child(egui::UiBuilder::new().max_rect(act_rect));
+            act_ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                if icon_well(ui, "expand_more", "Expand card", p.accent_strong, &p) {
+                    expanded = true;
+                    ui.data_mut(|d| d.insert_temp(expand_id, expanded));
+                }
+                if icon_well(ui, "checklist", "Select versions to download", p.accent_strong, &p) {
+                    want_open_batch = true;
+                }
+                if icon_well(ui, "refresh", "Refresh metadata", p.text, &p) {
+                    want_refresh = true;
+                }
+                if icon_well(ui, "close", "Remove repository", p.status_error, &p) {
+                    want_remove = true;
+                }
+            });
+
+            ui.data_mut(|d| d.insert_temp(rect_id, slot_rect));
+            if let Some(ref br) = bg_resp {
+                gh_card_ripple(ui, repo_id, card_rect, br, p.accent);
+            }
+        } else {
+            let vis_hist = if has_hist { snapshot.history.len().min(5) } else { 0 };
+            let hist_row_h = 28.0_f32;
+            let hist_gap = 4.0_f32;
+            let container_fill = mk::blend(p.bg_card, p.accent_strong, if card_hovered { 0.06 } else { 0.03 });
+            let container_border = if is_drop_hover {
+                p.accent
+            } else if card_hovered {
+                mk::blend(p.border, p.accent_strong, 0.34)
+            } else {
+                mk::blend(p.border, p.accent_strong, 0.20)
+            };
+            let container_border = if press > 0.0 {
+                mk::blend(container_border, p.accent, 0.45 * press)
+            } else {
+                container_border
+            };
+
+            let card_frame = Frame::new()
+                .fill(container_fill)
+                .stroke(Stroke::new(1.0, container_border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 8));
+
+            let frame_resp = card_frame.show(ui, |ui| {
+                let inner_w = (w - 26.0).max(200.0);
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+
+                // Row 1: Repo/branch dropdown (or live progress) + GitHub pill + spinner + stats | collapse + action icons
+                ui.horizontal(|ui| {
+                    let actions_w = 112.0;
+                    let left_w = (inner_w - actions_w - 12.0).max(160.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(left_w, 26.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                            if let Some(info) = &snapshot.info {
+                                let mut cur_branch = snapshot.selected_branch.clone();
+                                let label = format!("{title_full} ({cur_branch})");
+                                let box_w = (left_w * 0.45).clamp(150.0, 260.0);
+                                let box_h = 24.0;
+                                if downloading {
+                                    let cr = ui.visuals().widgets.inactive.corner_radius;
+                                    let (box_rect, box_resp) = ui.allocate_exact_size(
+                                        vec2(box_w, box_h),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        box_rect,
+                                        cr,
+                                        ui.visuals().widgets.inactive.bg_fill,
+                                    );
+                                    ui.painter().rect_stroke(
+                                        box_rect,
+                                        cr,
+                                        Stroke::new(1.0, p.border),
+                                        StrokeKind::Inside,
+                                    );
+                                    paint_dropdown_progress(
+                                        ui,
+                                        box_rect,
+                                        &snapshot.id,
+                                        snapshot.source_dl.as_ref(),
+                                        snapshot.release_dl.as_ref(),
+                                        &p,
+                                        &mut toggle_pause_slot,
+                                        &mut cancel_slot,
+                                    );
+                                    box_resp.on_hover_text(label.as_str());
+                                } else {
+                                    egui::ComboBox::from_id_salt(("gh-branch-c", &snapshot.id))
+                                        .selected_text(
+                                            egui::RichText::new(&label)
+                                                .size(12.5)
+                                                .strong()
+                                                .color(p.text),
+                                        )
+                                        .width(box_w)
+                                        .show_ui(ui, |ui| {
+                                            for b in &info.branches {
+                                                if ui
+                                                    .selectable_value(&mut cur_branch, b.clone(), b)
+                                                    .clicked()
+                                                {
+                                                    new_branch = Some(b.clone());
+                                                }
+                                            }
+                                        });
+                                }
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(&title_full)
+                                        .size(12.5)
+                                        .strong()
+                                        .color(p.text),
+                                );
+                            }
+
+                            let pill_bg = mk::blend(p.bg_card, p.accent, 0.16);
+                            let (pr, _) = ui.allocate_exact_size(vec2(44.0, 17.0), Sense::hover());
+                            ui.painter().rect_filled(pr, CornerRadius::same(99), pill_bg);
+                            ui.painter().text(
+                                pr.center(),
+                                Align2::CENTER_CENTER,
+                                "GitHub",
+                                FontId::new(9.5, tokens::typography::semibold_family()),
+                                p.accent_strong,
+                            );
+
+                            if snapshot.loading {
+                                let (rr, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                let t = ui.input(|i| i.time) as f32;
+                                let rot = t * 3.4;
+                                let sweep = 0.75 + 1.85 * (0.5 + 0.5 * (t * 2.4).sin());
+                                let mut pts = Vec::with_capacity(18);
+                                for i in 0..=17 {
+                                    let a = rot + sweep * (i as f32 / 17.0);
+                                    pts.push(pos2(
+                                        rr.center().x + 5.5 * a.cos(),
+                                        rr.center().y + 5.5 * a.sin(),
+                                    ));
+                                }
+                                ui.painter().add(egui::Shape::line(
+                                    pts,
+                                    Stroke::new(2.0, p.accent_strong),
+                                ));
+                                ui.ctx().request_repaint();
+                            }
+
+                            if let Some(info) = &snapshot.info {
+                                let stats_s = format!(
+                                    "{} stars · {} forks · {}",
+                                    format_count(info.stars),
+                                    format_count(info.forks),
+                                    info.language.as_deref().filter(|s| !s.is_empty()).unwrap_or("Repo")
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(stats_s)
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        },
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                        if icon_well(ui, "close", "Remove repository", p.status_error, &p) {
+                            want_remove = true;
+                        }
+                        if icon_well(ui, "refresh", "Refresh metadata", p.text, &p) {
+                            want_refresh = true;
+                        }
+                        if icon_well(
+                            ui,
+                            "checklist",
+                            "Select versions to download",
+                            p.accent_strong,
+                            &p,
+                        ) {
+                            want_open_batch = true;
+                        }
+                        if icon_well(ui, "expand_less", "Collapse card", p.accent_strong, &p) {
+                            expanded = false;
+                            ui.data_mut(|d| d.insert_temp(expand_id, expanded));
+                        }
+                    });
+                });
+
+                // Row 2: Mode + Release + Asset + Download button
+                if let Some(info) = &snapshot.info {
+                    let has_releases = !info.releases.is_empty();
+                    let rel_mode = snapshot.download_release_mode && has_releases;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                        let mut mode_val = rel_mode;
+                        let mode_lbl = if mode_val { "Release" } else { "Source ZIP" };
+                        egui::ComboBox::from_id_salt(("gh-dl-mode-c", &snapshot.id))
+                            .selected_text(mode_lbl)
+                            .width(96.0)
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_value(&mut mode_val, false, "Source ZIP").clicked() {
+                                    new_dl_mode = Some(false);
+                                }
+                                ui.add_enabled_ui(has_releases, |ui| {
+                                    if ui.selectable_value(&mut mode_val, true, "Release").clicked() {
+                                        new_dl_mode = Some(true);
+                                    }
+                                });
+                            });
+
+                        if rel_mode {
+                            let mut cur_rel_idx = snapshot
+                                .selected_release_idx
+                                .min(info.releases.len().saturating_sub(1));
+                            let rel_label = info.releases[cur_rel_idx].tag_name.clone();
+                            egui::ComboBox::from_id_salt(("gh-rel-c", &snapshot.id))
+                                .selected_text(rel_label)
+                                .width(84.0)
+                                .show_ui(ui, |ui| {
+                                    for (idx, rel) in info.releases.iter().enumerate() {
+                                        let txt = if rel.prerelease {
+                                            format!("{} (pre)", rel.tag_name)
+                                        } else {
+                                            rel.tag_name.clone()
+                                        };
+                                        if ui.selectable_value(&mut cur_rel_idx, idx, txt).clicked() {
+                                            new_release_idx = Some(idx);
+                                        }
+                                    }
+                                });
+
+                            if let Some(rel) = info.releases.get(cur_rel_idx) {
+                                if rel.assets.len() > 1 {
+                                    let mut cur_asset_idx =
+                                        snapshot.selected_asset_idx.min(rel.assets.len() - 1);
+                                    let raw_name = &rel.assets[cur_asset_idx].name;
+                                    let short_name = if raw_name.chars().count() > 16 {
+                                        let s: String = raw_name.chars().take(14).collect();
+                                        format!("{s}..")
+                                    } else {
+                                        raw_name.clone()
+                                    };
+                                    egui::ComboBox::from_id_salt(("gh-asset-c", &snapshot.id))
+                                        .selected_text(short_name)
+                                        .width(120.0)
+                                        .show_ui(ui, |ui| {
+                                            for (aidx, a) in rel.assets.iter().enumerate() {
+                                                let lbl = format!("{} ({})", a.name, format_bytes(a.size));
+                                                if ui.selectable_value(&mut cur_asset_idx, aidx, lbl).clicked() {
+                                                    new_asset_idx = Some(aidx);
+                                                }
+                                            }
+                                        });
+                                }
+                            }
+                        }
+
+                        let busy = if rel_mode {
+                            snapshot.release_dl.is_some()
+                        } else {
+                            snapshot.source_dl.is_some()
+                        };
+                        let dl_tip = if rel_mode { "Download Release" } else { "Download Source ZIP" };
+                        if action_icon_button(
+                            ui,
+                            if busy {
+                                "hourglass_top"
+                            } else if rel_mode {
+                                "download"
+                            } else {
+                                "folder_zip"
+                            },
+                            dl_tip,
+                            !busy,
+                            &p,
+                        ) {
+                            if rel_mode {
+                                want_dl_release = true;
+                            } else {
+                                want_dl_source = true;
+                            }
+                        }
+                    });
+                } else if let Some(err) = &snapshot.error {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(err).size(11.0).color(p.status_error))
+                            .truncate(),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new("Fetching repository metadata from GitHub...")
+                            .size(11.0)
+                            .color(p.text_muted),
+                    );
+                }
+
+                // History underneath like group child cards
+                if vis_hist > 0 {
+                    ui.add_space(4.0);
+                    let hist_rect_start = ui.cursor().min;
+                    let scroll_h = vis_hist as f32 * hist_row_h + (vis_hist as f32 - 1.0) * hist_gap;
+                    let hist_key = egui::Id::unique(("gh-hist-as", repo_id));
+                    let mut sa = ScrollArea::vertical()
+                        .id_salt(("gh-hist-c", repo_id))
+                        .max_height(scroll_h)
+                        .auto_shrink([false, true]);
+                    if let Some(y) = take_hist_autoscroll_y(ui.ctx(), hist_key) {
+                        sa = sa.vertical_scroll_offset(y);
+                    }
+                    let sa_out = sa
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(0.0, hist_gap);
+                            for (hidx, item) in snapshot.history.iter().enumerate() {
+                                let row_w = ui.available_width();
+                                let (row_r, row_resp) =
+                                    ui.allocate_exact_size(vec2(row_w, hist_row_h), Sense::click());
+                                let hov_t = ui.ctx().animate_bool_with_time(
+                                    egui::Id::unique(("gh-chrow", &snapshot.id, hidx)),
+                                    row_resp.hovered(),
+                                    0.14,
+                                );
+                                let row_bg = if hov_t > 0.01 {
+                                    mk::blend(p.bg_card, p.accent, 0.10 * hov_t)
+                                } else {
+                                    p.bg_card
+                                };
+                                let row_bd = if hov_t > 0.01 {
+                                    mk::blend(p.border, p.accent, 0.25 * hov_t)
+                                } else {
+                                    p.border
+                                };
+                                ui.painter().rect_filled(row_r, CornerRadius::same(6), row_bg);
+                                ui.painter().rect_stroke(
+                                    row_r,
+                                    CornerRadius::same(6),
+                                    Stroke::new(1.0, row_bd),
+                                    StrokeKind::Inside,
+                                );
+                                gh_card_ripple(
+                                    ui,
+                                    &format!("{}-ch-{hidx}", snapshot.id),
+                                    row_r,
+                                    &row_resp,
+                                    p.accent,
+                                );
+
+                                let (tag, tag_col) = if item.kind == "release" {
+                                    ("REL", p.status_complete)
+                                } else {
+                                    ("SRC", p.accent_strong)
+                                };
+                                let tag_r = Rect::from_min_size(
+                                    pos2(row_r.min.x + 8.0, row_r.center().y - 7.5),
+                                    vec2(26.0, 15.0),
+                                );
+                                ui.painter().rect_filled(
+                                    tag_r,
+                                    CornerRadius::same(99),
+                                    mk::blend(p.bg_card, tag_col, 0.14),
+                                );
+                                ui.painter().text(
+                                    tag_r.center(),
+                                    Align2::CENTER_CENTER,
+                                    tag,
+                                    FontId::new(9.0, tokens::typography::semibold_family()),
+                                    tag_col,
+                                );
+                                let size_s = if item.ok && item.size > 0 {
+                                    format_bytes(item.size)
+                                } else if !item.ok {
+                                    "Failed".to_owned()
+                                } else {
+                                    String::new()
+                                };
+                                let sf = FontId::proportional(10.5);
+                                let sw = if size_s.is_empty() {
+                                    0.0
+                                } else {
+                                    ui.painter()
+                                        .layout_no_wrap(size_s.clone(), sf.clone(), p.text_dim)
+                                        .size()
+                                        .x
+                                        + 12.0
+                                };
+                                if !size_s.is_empty() {
+                                    ui.painter().text(
+                                        pos2(row_r.max.x - 8.0, row_r.center().y),
+                                        Align2::RIGHT_CENTER,
+                                        size_s,
+                                        sf,
+                                        if item.ok { p.text_dim } else { p.status_error },
+                                    );
+                                }
+                                let name_x = tag_r.max.x + 8.0;
+                                let name_max = (row_r.max.x - 8.0 - sw - name_x).max(40.0);
+                                let name_clip = Rect::from_min_max(
+                                    pos2(name_x, row_r.min.y),
+                                    pos2(name_x + name_max, row_r.max.y),
+                                );
+                                ui.painter().with_clip_rect(name_clip).text(
+                                    pos2(name_x, row_r.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &item.filename,
+                                    FontId::proportional(11.0),
+                                    if item.ok { p.text } else { p.status_error },
+                                );
+                                if row_resp.double_clicked() && item.ok && !item.path.is_empty() {
+                                    open_folder_path = Some(item.path.clone());
+                                }
+                                history_hover_tooltip(
+                                    ui,
+                                    row_resp,
+                                    ("gh-chist-hov", repo_id, hidx),
+                                    &item.filename,
+                                    item.ok && !item.path.is_empty(),
+                                );
+                            }
+                        });
+                    let hist_box = Rect::from_min_max(hist_rect_start, sa_out.inner_rect.max);
+                    ui.data_mut(|d| {
+                        d.insert_temp(egui::Id::unique(("gh-hist-rect", repo_id)), hist_box);
+                    });
+                    if apply_hist_autoscroll(ui.ctx(), hist_key, sa_out.state, sa_out.content_size.y, sa_out.inner_rect.height(), hist_box)
+                        || (ui.rect_contains_pointer(hist_box) && snapshot.history.len() > vis_hist)
+                    {
+                        ui.ctx().input_mut(|i| {
+                            i.smooth_scroll_delta = egui::Vec2::ZERO;
+                        });
+                    }
+                }
+            });
+            let slot_rect = frame_resp.response.rect;
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_card_rect").with(repo_id), slot_rect));
+            ui.data_mut(|d| d.insert_temp(rect_id, slot_rect));
+            if let Some(ref br) = bg_resp {
+                gh_card_ripple(ui, repo_id, slot_rect, br, p.accent);
+            }
+        }
+    } else {
+    // Match DownloadListCard's exact `translateY(-1px)` on hover and `+1.6 * press` on click.
     let (slot_rect, _) = ui.allocate_exact_size(vec2(w, 120.6), Sense::hover());
     ui.data_mut(|d| d.insert_temp(egui::Id::unique("dl_card_rect").with(repo_id), slot_rect));
     let lift_y = if is_being_dragged {
@@ -952,16 +1567,17 @@ pub fn draw_single_repo_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32
         ));
     }
 
-    let card_frame = Frame::new()
-        .fill(p.bg_card)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(16, 13));
-
-    let _resp = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
-            card_frame
-                .show(ui, |ui| {
+    ui.painter().rect_filled(card_rect, CornerRadius::same(12), p.bg_card);
+    ui.painter().rect_stroke(
+        card_rect,
+        CornerRadius::same(12),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let inner_rect = card_rect.shrink2(vec2(16.0, 13.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect));
+    {
+        let ui = &mut child;
             let inner_w = (w - 32.0).max(200.0);
             ui.set_width(inner_w);
             ui.set_min_height(94.6);
@@ -983,11 +1599,15 @@ pub fn draw_single_repo_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32
                     |ui| {
                         ui.add_space(3.3);
                         let (av_rect, av_resp) = ui.allocate_exact_size(vec2(88.0, 88.0), Sense::click());
-                        let avatar_url = snapshot
-                            .info
-                            .as_ref()
-                            .map(|i| i.avatar_url.as_str())
-                            .unwrap_or("");
+                        let avatar_url = if state.settings.performance_mode {
+                            ""
+                        } else {
+                            snapshot
+                                .info
+                                .as_ref()
+                                .map(|i| i.avatar_url.as_str())
+                                .unwrap_or("")
+                        };
                         draw_avatar(ui, av_rect, avatar_url, 10, proxy.clone(), &p);
                         av_resp
                     },
@@ -1332,10 +1952,15 @@ pub fn draw_single_repo_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32
                                     ui.set_max_width(hist_w);
                                     ui.set_max_height(94.6);
                                     if !snapshot.history.is_empty() {
-                                        ScrollArea::vertical()
+                                        let hist_key = egui::Id::unique(("gh-hist-as", &snapshot.id));
+                                        let mut sa = ScrollArea::vertical()
                                             .id_salt(("gh-hist", &snapshot.id))
                                             .max_height(92.0)
-                                            .auto_shrink([false, true])
+                                            .auto_shrink([false, true]);
+                                        if let Some(y) = take_hist_autoscroll_y(ui.ctx(), hist_key) {
+                                            sa = sa.vertical_scroll_offset(y);
+                                        }
+                                        let sa_out = sa
                                             .show(ui, |ui| {
                                                 ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
                                                 for (hidx, item) in snapshot.history.iter().enumerate() {
@@ -1436,11 +2061,23 @@ pub fn draw_single_repo_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32
                                                     if row_resp.double_clicked() && item.ok && !item.path.is_empty() {
                                                         open_folder_path = Some(item.path.clone());
                                                     }
-                                                    if item.ok && !item.path.is_empty() {
-                                                        row_resp.on_hover_text("Double-click to open folder");
-                                                    }
+                                                    history_hover_tooltip(
+                                                        ui,
+                                                        row_resp,
+                                                        ("gh-hist-hov", repo_id, hidx),
+                                                        &item.filename,
+                                                        item.ok && !item.path.is_empty(),
+                                                    );
                                                 }
                                             });
+                                        let _ = apply_hist_autoscroll(
+                                            ui.ctx(),
+                                            hist_key,
+                                            sa_out.state,
+                                            sa_out.content_size.y,
+                                            sa_out.inner_rect.height(),
+                                            sa_out.inner_rect,
+                                        );
                                     }
                                 },
                             )
@@ -1459,16 +2096,14 @@ pub fn draw_single_repo_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32
                     }
                 });
             });
-                })
-                .response
-        })
-        .inner;
+    }
 
     // Save slot rect (un-translated) for next frame's background hit-test and paint click ripple.
     ui.data_mut(|d| d.insert_temp(rect_id, slot_rect));
     if let Some(ref br) = bg_resp {
         gh_card_ripple(ui, repo_id, card_rect, br, p.accent);
     }
+    } // end if !state.view_compact
 
     // Apply deferred actions
     if let Some(b) = new_branch {
@@ -1575,15 +2210,43 @@ pub fn draw_single_repo_card(state: &mut UiState, ctx: &Ctx, ui: &mut Ui, w: f32
         }
     }
     if want_remove {
+        moonhunt_core::github::cancel_download(repo_id, "source");
+        moonhunt_core::github::cancel_download(repo_id, "release");
         state.github_repos.retain(|r| r.id != repo_id);
         if state.gh_modal_repo_id.as_deref() == Some(repo_id) {
             state.gh_modal_repo_id = None;
+            release_readme_images(ui.ctx());
         }
         if state.gh_batch_modal_repo_id.as_deref() == Some(repo_id) {
             state.gh_batch_modal_repo_id = None;
         }
         save_all(&state.github_repos);
     }
+}
+
+pub(crate) fn take_hist_autoscroll_y(ctx: &egui::Context, key: egui::Id) -> Option<f32> {
+    let val = ctx.data(|d| d.get_temp::<f32>(key));
+    if val.is_some() {
+        ctx.data_mut(|d| d.remove::<f32>(key));
+    }
+    val
+}
+
+pub(crate) fn apply_hist_autoscroll(
+    ctx: &egui::Context,
+    key: egui::Id,
+    state: egui::scroll_area::State,
+    content_h: f32,
+    view_h: f32,
+    rect: Rect,
+) -> bool {
+    let Some(dy) = crate::autoscroll_claim_if_inside(ctx, rect) else {
+        return false;
+    };
+    let max_y = (content_h - view_h).max(0.0);
+    let next_y = (state.clamped_offset().y + dy).clamp(0.0, max_y);
+    ctx.data_mut(|d| d.insert_temp(key, next_y));
+    true
 }
 
 /// Paint translucent progress fill inside the repo name/branch dropdown box.
@@ -3037,31 +3700,37 @@ pub fn show_batch_download_modal(state: &mut UiState, ctx: &egui::Context, cctx:
                         snapshot.save_dir.clone()
                     };
                     let proxy = proxy_url_from_settings(&state.settings);
+                    let mut started = false;
                     if let Some(card) = state.github_repos.iter_mut().find(|r| r.id == repo_id) {
-                        card.source_dl = Some(InCardDownload {
-                            downloaded: 0,
-                            total: 0,
-                            progress: -1.0,
-                            speed: 0,
-                            total_hint: 0,
-                            paused: false,
+                        if card.source_dl.is_none() {
+                            card.source_dl = Some(InCardDownload {
+                                downloaded: 0,
+                                total: 0,
+                                progress: -1.0,
+                                speed: 0,
+                                total_hint: 0,
+                                paused: false,
+                            });
+                            started = true;
+                        }
+                    }
+                    if started {
+                        let id = repo_id.clone();
+                        let label = format!("Source ({branch}) tar.gz");
+                        cctx.run(move |app| async move {
+                            moonhunt_core::github::download_file_with_progress(
+                                app,
+                                id,
+                                "source".to_string(),
+                                label,
+                                url,
+                                save_dir,
+                                filename,
+                                proxy,
+                            )
+                            .await
                         });
                     }
-                    let id = repo_id.clone();
-                    let label = format!("Source ({branch}) tar.gz");
-                    cctx.run(move |app| async move {
-                        moonhunt_core::github::download_file_with_progress(
-                            app,
-                            id,
-                            "source".to_string(),
-                            label,
-                            url,
-                            save_dir,
-                            filename,
-                            proxy,
-                        )
-                        .await
-                    });
                 }
                 BatchChoice::ReleaseAsset { ridx, aidx, .. } => {
                     start_release_download(state, cctx, &repo_id, ridx, aidx);
@@ -3247,6 +3916,36 @@ fn modal_collapsible_card(
 
 /// Expanding accent ripple from the pointer when a GitHub repo card is pressed
 /// (matches `card_ripple` in `downloads.rs`).
+pub(crate) fn history_hover_tooltip(
+    ui: &Ui,
+    resp: egui::Response,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    filename: &str,
+    can_open_folder: bool,
+) {
+    let id = egui::Id::unique(("hist-hov-t", salt));
+    let hovered = resp.hovered();
+    let tip = if hovered {
+        let now = ui.input(|i| i.time);
+        let start = ui.data_mut(|d| *d.get_temp_mut_or(id, now));
+        let elapsed = now - start;
+        let full = crate::rtl::visual(filename);
+        if elapsed < 2.0 {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(120));
+            full
+        } else if can_open_folder {
+            format!("{full} - Double click to open the folder")
+        } else {
+            full
+        }
+    } else {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        crate::rtl::visual(filename)
+    };
+    resp.on_hover_text(tip);
+}
+
 pub(crate) fn gh_card_ripple(
     ui: &Ui,
     repo_id: &str,
@@ -3254,6 +3953,9 @@ pub(crate) fn gh_card_ripple(
     resp: &egui::Response,
     accent: Color32,
 ) {
+    if ui.style().animation_time <= 0.0 {
+        return;
+    }
     const RIPPLE_SECS: f64 = 0.5;
     let now = ui.input(|i| i.time);
     let id = egui::Id::unique(("gh-card-ripple", repo_id));

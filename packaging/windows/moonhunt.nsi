@@ -1,4 +1,4 @@
-; MoonHunt 0.0.8 Windows installer (NSIS, perMachine)
+; MoonHunt 0.0.9 Windows installer (NSIS, perMachine)
 ; Mirrors the old Tauri 0.0.6 NSIS install: same product dir, same id,
 ; and it runs the previous uninstaller before laying down the new files.
 
@@ -6,11 +6,11 @@ Unicode true
 !include "MUI2.nsh"
 
 !define APP_NAME "MoonHunt"
-!define APP_VERSION "0.0.8"
+!define APP_VERSION "0.0.9"
 !define APP_EXE "moonhunt.exe"
-!define SIDECAR "aria2c-x86_64-pc-windows-msvc.exe"
+!define SIDECAR "aria2-moonhunt.exe"
 !define ROOT "D:\MoonHunt-Rust"
-!define SIDECAR_SRC "D:\MoonHunt\src-tauri\binaries\aria2c-x86_64-pc-windows-msvc.exe"
+!define SIDECAR_SRC "${ROOT}\crates\core\binaries\aria2-moonhunt.exe"
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${ROOT}\dist\moonhunt_${APP_VERSION}_x64-setup.exe"
@@ -19,7 +19,7 @@ InstallDirRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MoonH
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 
-VIProductVersion "0.0.8.0"
+VIProductVersion "0.0.9.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
@@ -54,6 +54,8 @@ Section "Install"
     ExecWait '"$INSTDIR\uninstall.exe" /S _?=$INSTDIR'
 
   SetOutPath "$INSTDIR"
+  Delete "$INSTDIR\aria2c-x86_64-pc-windows-msvc.exe"
+  Delete "$INSTDIR\aria2c.exe"
   File "${ROOT}\target\release\${APP_EXE}"
   File "/oname=${SIDECAR}" "${SIDECAR_SRC}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -75,6 +77,8 @@ Section "Uninstall"
   SetRegView 64
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\${SIDECAR}"
+  Delete "$INSTDIR\aria2c-x86_64-pc-windows-msvc.exe"
+  Delete "$INSTDIR\aria2c.exe"
   Delete "$INSTDIR\uninstall.exe"
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
